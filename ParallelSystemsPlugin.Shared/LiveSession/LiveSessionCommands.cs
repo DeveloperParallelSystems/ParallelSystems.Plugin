@@ -29,7 +29,7 @@ namespace ParallelSystemsPlugin.LiveSession
                         protocolVersion = 1,
                         revitVersion = app.Application.VersionNumber,
                         activeDocument = doc == null ? null : DescribeDocument(doc),
-                        commands = new[] { "session.info", "documents.list", "views.list", "selection.get",
+                        commands = new[] { "session.info", "documents.list", "views.list", "views.open", "selection.get",
                             "elements.query", "elements.get", "selection.set", "elements.focus", "view.activate", "parameter.setText",
                             "dynamo.status", "dynamo.inspect", "dynamo.open", "dynamo.workspace", "dynamo.run", "dynamo.result" }
                     };
@@ -80,6 +80,21 @@ namespace ParallelSystemsPlugin.LiveSession
                 case "views.list":
                     using (var collector = new FilteredElementCollector(doc).OfClass(typeof(View)))
                         return Page(collector.Cast<View>().Where(v => !v.IsTemplate).Cast<Element>(), args);
+                case "views.open":
+                    return uiDoc.GetOpenUIViews()
+                        .Select(uiView => doc.GetElement(uiView.ViewId) as View)
+                        .Where(view => view != null)
+                        .Select(view => new
+                        {
+                            elementId = RevitApiCompatibility.GetElementIdValue(view.Id).ToString(System.Globalization.CultureInfo.InvariantCulture),
+                            uniqueId = view.UniqueId,
+                            name = view.Name,
+                            category = view.Category?.Name,
+                            type = view.GetType().Name,
+                            isActive = view.Id.Equals(uiDoc.ActiveView.Id),
+                            sheetNumber = (view as ViewSheet)?.SheetNumber,
+                            sheetName = view is ViewSheet ? view.Name : null
+                        }).ToArray();
                 case "selection.get":
                     return uiDoc.Selection.GetElementIds().Select(doc.GetElement).Where(e => e != null)
                         .Take(200).Select(DescribeElement).ToArray();

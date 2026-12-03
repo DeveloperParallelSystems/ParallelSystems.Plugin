@@ -42,6 +42,7 @@ invalidates the previous context. Query session information again.
 | `session.info` | None | Protocol, Revit version, active document and supported commands |
 | `documents.list` | None | Open documents, with session-specific IDs |
 | `views.list` | `offset`, `limit` | Non-template views, paginated |
+| `views.open` | None | All open view tabs in the active document, including active status and sheet number/name |
 | `selection.get` | None | First 200 selected elements |
 | `elements.query` | Optional `category`, `nameContains`, `offset`, `limit` | Non-type elements, paginated |
 | `elements.get` | `elementId` | Element identity and first 300 parameters |
@@ -56,6 +57,20 @@ and range from 1–200. Use `nextOffset` to continue; `null` means the last page
 Pagination reflects the live model and is not a snapshot across requests.
 Parameter double values use Revit internal units; `displayValue` is the formatted
 value where Revit supplies one. Numeric parameter writes are not exposed.
+
+`views.open` reads `UIDocument.GetOpenUIViews()` and returns an unpaginated array
+for the active document only. Each item includes `elementId`, `uniqueId`, `name`,
+`category`, `type`, `isActive`, `sheetNumber` and `sheetName`. The last two fields
+are null for non-sheet views. This command does not activate or close tabs.
+To list only the open sheets:
+
+```powershell
+$info = ./tools/Invoke-RevitLiveSession.ps1 -Command session.info
+./tools/Invoke-RevitLiveSession.ps1 -Command views.open -Arguments @{
+    documentId = $info.activeDocument.documentId
+} | Where-Object type -eq 'ViewSheet' |
+    Select-Object sheetNumber, sheetName, elementId, isActive
+```
 
 For example, first read an element, then update its Comments parameter using the
 exact current value, including `$null` for an unset value:
@@ -131,6 +146,9 @@ run the following checks in each supported Revit version:
 1. Verify OFF on launch and the button's availability with no document open.
 2. Turn ON, dismiss the dialog, discover the process and query session information.
 3. List views/elements, read a selected element, set selection, focus it and switch views.
+   Call `views.open` with several sheet and non-sheet tabs open; verify it matches
+   the active document's tabs, reports sheet numbers/names and marks only the
+   active tab. Close a tab and query again to verify it disappears.
 4. Edit a text parameter with its observed value, verify the result, then Undo.
 5. Verify stale parameter values and stale document IDs fail without changes.
 6. Keep a modal dialog open until a request expires; dismiss it and verify that
