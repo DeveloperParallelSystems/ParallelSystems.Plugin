@@ -45,6 +45,12 @@ namespace ParallelSystemPlugin.Commands
             }
 
             UIApplication uiapp = data.Application;
+            if (!AppConfig.CurrentConfig.EnableLegacyFittingsEndPrep)
+            {
+                AppDialog.Info(uiapp, PAGE_TITLE, "Enable Map Fittings End Prep under Configurations > Experimental to use this command.");
+                return Result.Cancelled;
+            }
+
             UIDocument uidoc = uiapp.ActiveUIDocument;
             Document doc = uidoc.Document;
             View activeView = uidoc.ActiveView;
@@ -115,7 +121,6 @@ namespace ParallelSystemPlugin.Commands
             Dictionary<ElementId, bool> isPipeCache = new Dictionary<ElementId, bool>();
             Dictionary<ElementId, ConnectorManager> cmCache = new Dictionary<ElementId, ConnectorManager>();
             Dictionary<ElementId, string> endPrepCache = new Dictionary<ElementId, string>();
-            Dictionary<ElementId, List<Element>> mainConnCache = new Dictionary<ElementId, List<Element>>();
             var diameterCache = new Dictionary<ElementId, double?>();
 
             int updated = 0;
@@ -160,19 +165,15 @@ namespace ParallelSystemPlugin.Commands
                         }
 
                         // Neighbors (skip weld/insulation/non-connector; cap recursion)
-                        List<Element> neigh = GetConnectedMainEnds(fitting, cmCache, bestNameCache, famNameLower, isPipeCache, mainConnCache);
+                        List<Element> neigh = GetConnectedMainEnds(fitting, cmCache, owner =>
+                            Elements.Fittings.IsIgnoreComponents(owner, bestNameCache) ||
+                            Elements.Pipes.IsIgnoreComponentsByCat(owner) ||
+                            Elements.Fittings.IsIgnoreComponentsByFamName(owner));
                         Element c1Elem = neigh.Count > 0 ? neigh[0] : null;
                         Element c2Elem = neigh.Count > 1 ? neigh[1] : null;
 
                         // Inspect connected pipes, take the largest diameter
-                        double? maxDiamFt = null;
-                        foreach (var e in neigh)
-                        {
-                            if (!IsPipe(e, isPipeCache)) continue;
-                            double? d = GetPipeDiameterFeet(e, diameterCache);
-                            if (d.HasValue && (!maxDiamFt.HasValue || d.Value > maxDiamFt.Value))
-                                maxDiamFt = d;
-                        }
+                        double? maxDiamFt = GetLargestConnectedPipeDiameter(neigh, isPipeCache, diameterCache);
 
                         string defaultUnconnectedValue = "Unconnected";
                         
@@ -254,28 +255,7 @@ namespace ParallelSystemPlugin.Commands
                             }
                         }
 
-                        // === Global ordering for fittings ===
-                        // Rule 1: If exactly one end is SC, SC goes first (swap names to match).
-                        bool exactlyOneSC = (prep1 == pipeCode) ^ (prep2 == pipeCode);
-                        if (exactlyOneSC)
-                        {
-                            if (prep2 == pipeCode)
-                            {
-                                string tCode = prep1; prep1 = prep2; prep2 = tCode;
-                                string tName = c1Name; c1Name = c2Name; c2Name = tName;
-                            }
-                        }
-                        else
-                        {
-                            // Rule 2: Otherwise, alphabetical order of codes (nulls last), names aligned.
-                            bool bothHaveCodes = !string.IsNullOrEmpty(prep1) && !string.IsNullOrEmpty(prep2) &&
-                                                 !prep1.Equals(prep2, StringComparison.Ordinal);
-                            if (bothHaveCodes && string.CompareOrdinal(prep1, prep2) > 0)
-                            {
-                                string tCode = prep1; prep1 = prep2; prep2 = tCode;
-                                string tName = c1Name; c1Name = c2Name; c2Name = tName;
-                            }
-                        }
+                        OrderEnds(pipeCode, ref c1Name, ref c2Name, ref prep1, ref prep2);
 
                         // Final joined code
                         string endPrepValue = BuildCode(prep1, prep2);
@@ -288,7 +268,7 @@ namespace ParallelSystemPlugin.Commands
                         // Write Header ND if we found a pipe
                         if (maxDiamFt.HasValue)
                         {
-                            SetHeaderND(pHeaderND, maxDiamFt.Value);
+                            TrySetHeaderND(pHeaderND, maxDiamFt.Value);
                         }
 
                         updated++;
@@ -426,26 +406,17 @@ namespace ParallelSystemPlugin.Commands
             }
         }
 
-        private static List<Element> GetConnectedMainEnds(
+        internal static List<Element> GetConnectedMainEnds(
             Element fitting,
             Dictionary<ElementId, ConnectorManager> cmCache,
-            Dictionary<ElementId, string> bestNameCache,
-            Dictionary<ElementId, string> famNameLower,
-            Dictionary<ElementId, bool> isPipeCache,
-            Dictionary<ElementId, List<Element>> mainConnCache)
+            Func<Element, bool> isIgnored)
         {
-            List<Element> cached;
-            if (mainConnCache.TryGetValue(fitting.Id, out cached))
-                return cached;
-
             ConnectorManager cm = GetConnectorManager(fitting, cmCache);
             List<Element> results = new List<Element>(2);
             if (cm == null)
-            {
-                mainConnCache[fitting.Id] = results;
                 return results;
-            }
 
+            long fittingId = RevitApiCompatibility.GetElementIdValue(fitting.Id);
             HashSet<long> seen = new HashSet<long>();
             foreach (Connector c in cm.Connectors)
             {
@@ -464,9 +435,7 @@ namespace ParallelSystemPlugin.Commands
                     }
                     catch { }
 
-                    Element final = GetValidConnectedElement(
-                        owner, fitting, cmCache, bestNameCache, famNameLower, isPipeCache,
-                        new HashSet<long>(), 0, 8);
+                    Element final = GetValidConnectedElement(owner, fitting, cmCache, isIgnored, new HashSet<long> { fittingId }, 0);
 
                     if (final != null)
                     {
@@ -475,13 +444,13 @@ namespace ParallelSystemPlugin.Commands
                         {
                             seen.Add(id);
                             results.Add(final);
-                            if (results.Count == 2) { mainConnCache[fitting.Id] = results; return results; }
+                            if (results.Count == 2)
+                                return results;
                         }
                     }
                 }
             }
 
-            mainConnCache[fitting.Id] = results;
             return results;
         }
 
@@ -489,25 +458,16 @@ namespace ParallelSystemPlugin.Commands
             Element elem,
             Element comingFrom,
             Dictionary<ElementId, ConnectorManager> cmCache,
-            Dictionary<ElementId, string> bestNameCache,
-            Dictionary<ElementId, string> famNameLower,
-            Dictionary<ElementId, bool> isPipeCache,
+            Func<Element, bool> isIgnored,
             HashSet<long> visited,
-            int depth,
-            int maxDepth)
+            int depth)
         {
-            if (elem == null) return null;
+            if (elem == null || elem is MEPSystem) return null;
             long key = RevitApiCompatibility.GetElementIdValue(elem.Id);
-            if (visited.Contains(key) || depth > maxDepth) return null;
-            visited.Add(key);
+            if (depth > 8 || !visited.Add(key)) return null;
 
-            if (!(Elements.Fittings.IsIgnoreComponents(elem, bestNameCache)
-                || Elements.Pipes.IsIgnoreComponentsByCat(elem)
-                || Elements.Fittings.IsIgnoreComponentsByFamName(elem)))
+            if (!isIgnored(elem))
                 return elem;
-
-            //if (!IsWeld(elem, bestNameCache) && !IsInsulation(elem) && !IsNonConnector(elem))
-            //    return elem;
 
             ConnectorManager cm = GetConnectorManager(elem, cmCache);
             if (cm == null) return null;
@@ -521,8 +481,7 @@ namespace ParallelSystemPlugin.Commands
                         continue;
 
                     Element result = GetValidConnectedElement(
-                        owner, elem, cmCache, bestNameCache, famNameLower, isPipeCache,
-                        visited, depth + 1, maxDepth);
+                        owner, elem, cmCache, isIgnored, visited, depth + 1);
 
                     if (result != null) return result;
                 }
@@ -588,6 +547,39 @@ namespace ParallelSystemPlugin.Commands
 
             //endPrepCache[elem.Id] = null;
             //return null;
+        }
+
+        internal static void OrderEnds(string pipeCode, ref string name1, ref string name2, ref string prep1, ref string prep2)
+        {
+            bool exactlyOnePipeCode = (prep1 == pipeCode) ^ (prep2 == pipeCode);
+            bool swap = exactlyOnePipeCode
+                ? prep2 == pipeCode
+                : !string.IsNullOrEmpty(prep1) && !string.IsNullOrEmpty(prep2) &&
+                  string.CompareOrdinal(prep1, prep2) > 0;
+
+            if (swap)
+            {
+                (prep1, prep2) = (prep2, prep1);
+                (name1, name2) = (name2, name1);
+            }
+        }
+
+        internal static double? GetLargestConnectedPipeDiameter(
+            IEnumerable<Element> neighbors,
+            Dictionary<ElementId, bool> isPipeCache,
+            Dictionary<ElementId, double?> diameterCache)
+        {
+            double? largest = null;
+            foreach (Element neighbor in neighbors)
+            {
+                if (!IsPipe(neighbor, isPipeCache))
+                    continue;
+
+                double? diameter = GetPipeDiameterFeet(neighbor, diameterCache);
+                if (diameter.HasValue && (!largest.HasValue || diameter.Value > largest.Value))
+                    largest = diameter;
+            }
+            return largest;
         }
 
         private static double? GetPipeDiameterFeet(Element e, Dictionary<ElementId, double?> diameterCache)
@@ -698,41 +690,35 @@ namespace ParallelSystemPlugin.Commands
             }
         }
 
-        private static void SetHeaderND(Parameter headerParam, double maxDiamFt)
+        internal static bool TrySetHeaderND(Parameter headerParam, double maxDiamFt)
         {
-            if (headerParam == null) return;
-            
+            if (headerParam == null || headerParam.IsReadOnly)
+                return false;
+
             try
             {
                 switch (headerParam.StorageType)
                 {
                     case StorageType.Double:
-                        // write in feet
-                        if (Math.Abs(headerParam.AsDouble() - maxDiamFt) > 1e-09)
-                            headerParam.Set(maxDiamFt);
-                        break;
+                        return (headerParam.HasValue && Math.Abs(headerParam.AsDouble() - maxDiamFt) <= 1e-09)
+                            || headerParam.Set(maxDiamFt);
 
                     case StorageType.Integer:
-                        // write mm (rounded)
                         int mm = (int)Math.Round(maxDiamFt * FT_TO_MM);
-                        if (headerParam.AsInteger() != mm) headerParam.Set(mm);
-                        break;
+                        return (headerParam.HasValue && headerParam.AsInteger() == mm) || headerParam.Set(mm);
 
                     case StorageType.String:
                         string s = ((int)Math.Round(maxDiamFt * FT_TO_MM)).ToString();
-                        if (!string.Equals(headerParam.AsString() ?? string.Empty, s, StringComparison.Ordinal))
-                            headerParam.Set(s);
-                        break;
+                        return string.Equals(headerParam.AsString(), s, StringComparison.Ordinal) || headerParam.Set(s);
 
                     default:
-                        // fallback as string mm
-                        string v = ((int)Math.Round(maxDiamFt * FT_TO_MM)).ToString();
-                        if (!string.Equals(headerParam.AsString() ?? string.Empty, v, StringComparison.Ordinal))
-                            headerParam.Set(v);
-                        break;
+                        return false;
                 }
             }
-            catch { /* read-only or mismatch */ }
+            catch (Exception)
+            {
+                return false;
+            }
         }
 
         // ===== name/family helpers & type checks =====
@@ -805,7 +791,7 @@ namespace ParallelSystemPlugin.Commands
             return lower;
         }
 
-        private static bool IsPipe(Element e, Dictionary<ElementId, bool> cache)
+        internal static bool IsPipe(Element e, Dictionary<ElementId, bool> cache)
         {
             if (e == null) return false;
             bool found;

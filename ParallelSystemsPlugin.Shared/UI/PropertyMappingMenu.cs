@@ -32,6 +32,7 @@ namespace ParallelSystemPlugin.UI
         {
             Instance = new PropertyMappingMenu();
             Instance.BuildInternal(panel);
+            RefreshEndPrepButtons();
         }
 
         private void BuildInternal(RibbonPanel panel)
@@ -42,25 +43,16 @@ namespace ParallelSystemPlugin.UI
             if (string.IsNullOrEmpty(asmPath)) return;
 
             string asmDir = Path.GetDirectoryName(asmPath);
-            var pipeConfigs = ParallelSystemsPlugin.Configs.AppConfig.CurrentConfig.PipeMapParameters;
-            var fittingsConfigs = ParallelSystemsPlugin.Configs.AppConfig.CurrentConfig.FittingsMapParameters;
             // ===== PIPE =====
             {
-                string pipeMapParameters = ParallelSystemsPlugin.Helpers.Config.BuildMapParametersConfig(pipeConfigs, false, false);
-                string mapPipeToolTip = string.IsNullOrWhiteSpace(pipeMapParameters)
-                    ? "No Pipe End Prep mapping parameters are configured."
-                    : $"Set {pipeMapParameters} on pipes in the active view. End 1, End 2, and End Prep are independent mappings.";
                 var map = MakeButton<Commands.MapPipesCommand>(
                     "PS_MapPipes", "Map Pipe End Prep",
-                    mapPipeToolTip,
+                    "Map configured end-prep parameters on pipes and matching branch fittings in the active view. Header ND applies to branches.",
                     longDesc: null, iconBase: "MapPipes", asmPath, asmDir);
 
-                string clearPipeToolTip = string.IsNullOrWhiteSpace(pipeMapParameters)
-                    ? "No Pipe End Prep mapping parameters are configured."
-                    : $"Clear {pipeMapParameters} on pipes in the active view.";
                 var clr = MakeButton<Commands.ClearPipesCommand>(
                     "PS_ClearPipes", "Clear Pipe End Prep",
-                    clearPipeToolTip,
+                    "Clear configured end-prep parameters on pipes and matching branch fittings in the active view.",
                     longDesc: null, iconBase: "ClearPipes", asmPath, asmDir);
 
                 (PipeSplit, PipeMapButton) = AddSplit(panel, "PS_PipeEndPrepSplit", "Map Pipe End Prep", map, clr);
@@ -117,6 +109,13 @@ namespace ParallelSystemPlugin.UI
                 (WeightSplit, WeightMapButton) = AddSplit(panel, "PS_PipeWeightSplit", "Pipe Weight", map, clr);
                 _splits.Add((WeightSplit, WeightMapButton));
             }
+        }
+
+        public static void RefreshEndPrepButtons()
+        {
+            var fittingsSplit = Instance?.FitSplit;
+            if (fittingsSplit != null)
+                fittingsSplit.Visible = AppConfig.CurrentConfig.EnableLegacyFittingsEndPrep;
         }
 
         public static void ResetDefaults()

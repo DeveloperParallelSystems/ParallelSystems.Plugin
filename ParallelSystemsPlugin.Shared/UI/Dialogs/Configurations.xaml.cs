@@ -192,15 +192,17 @@ namespace ParallelSystemsPlugin.UI.Dialogs
         private void LoadConfigurationData(ApplicationConfig config)
         {
             // ===== Pipe End Prep =====
-            PipeEndPreps = new ObservableCollection<EndPrep>(config.PipeEndPreps ?? new List<EndPrep>());
+            PipeEndPreps = CopyEndPrepRules(config.PipeEndPreps);
             PipeEndPrepGrid.ItemsSource = PipeEndPreps;
 
-            PipeIgnoreComponents = new ObservableCollection<IgnoreComponent>(config.PipeIgnoreComponents ?? new List<IgnoreComponent>());
+            PipeIgnoreComponents = CopyIgnoreRules(config.PipeIgnoreComponents);
             PipeIgnoreComponentsGrid.ItemsSource = PipeIgnoreComponents;
 
             PipeEnd1TextBox.Text = config.PipeMapParameters?.End1 ?? "";
             PipeEnd2TextBox.Text = config.PipeMapParameters?.End2 ?? "";
             PipeEndPrepTextBox.Text = config.PipeMapParameters?.EndPrep ?? "";
+            PipeBranchFilterTextBox.Text = config.PipeBranchFilter ?? "";
+            PipeHeaderNDTextBox.Text = config.PipeMapParameters?.HeaderND ?? "";
 
             PipeUnconnectedTextBox.Text = config.PipeMapParameters?.Unconnected ?? "";
             PipeEnableUnconnectedMappingCheckbox.IsChecked = config.PipeMapParameters?.EnableMapping ?? false;
@@ -219,10 +221,11 @@ namespace ParallelSystemsPlugin.UI.Dialogs
                     .ToString("0.###", CultureInfo.InvariantCulture);
 
             // ===== Fittings End Prep =====
-            FittingsEndPreps = new ObservableCollection<EndPrep>(config.FittingsEndPreps ?? new List<EndPrep>());
+            EnableLegacyFittingsEndPrepCheckBox.IsChecked = config.EnableLegacyFittingsEndPrep;
+            FittingsEndPreps = CopyEndPrepRules(config.FittingsEndPreps);
             FittingsEndPrepGrid.ItemsSource = FittingsEndPreps;
 
-            FittingsIgnoredComponents = new ObservableCollection<IgnoreComponent>(config.FittingsIgnoreComponents ?? new List<IgnoreComponent>());
+            FittingsIgnoredComponents = CopyIgnoreRules(config.FittingsIgnoreComponents);
             FittingsIgnoredComponentsGrid.ItemsSource = FittingsIgnoredComponents;
 
             FittingsEnd1TextBox.Text = config.FittingsMapParameters?.End1 ?? "";
@@ -233,7 +236,10 @@ namespace ParallelSystemsPlugin.UI.Dialogs
             FittingsUnconnectedTextBox.Text = config.FittingsMapParameters?.Unconnected ?? "";
             FittingsEnableUnconnectedMappingCheckbox.IsChecked = config.FittingsMapParameters?.EnableMapping ?? false;
 
-            AllowedMappingElements = new ObservableCollection<AllowedMapFittingsElement>(config.AllowedMapFittingsElements ?? new List<AllowedMapFittingsElement>());
+            AllowedMappingElements = new ObservableCollection<AllowedMapFittingsElement>(
+                (config.AllowedMapFittingsElements ?? Enumerable.Empty<AllowedMapFittingsElement>())
+                    .Where(rule => rule != null)
+                    .Select(rule => new AllowedMapFittingsElement { NameContains = rule.NameContains }));
             AllowdMapFittingsElementsGrid.ItemsSource = AllowedMappingElements;
 
             // ===== Pipe Weight =====
@@ -1150,11 +1156,37 @@ namespace ParallelSystemsPlugin.UI.Dialogs
 
         #region Save / Reset / Cancel
 
+        private static ObservableCollection<EndPrep> CopyEndPrepRules(IEnumerable<EndPrep> rules)
+        {
+            return new ObservableCollection<EndPrep>((rules ?? Enumerable.Empty<EndPrep>())
+                .Where(rule => rule != null)
+                .Select(rule => new EndPrep { NameContains = rule.NameContains, Value = rule.Value }));
+        }
+
+        private static ObservableCollection<IgnoreComponent> CopyIgnoreRules(IEnumerable<IgnoreComponent> rules)
+        {
+            return new ObservableCollection<IgnoreComponent>((rules ?? Enumerable.Empty<IgnoreComponent>())
+                .Where(rule => rule != null)
+                .Select(rule => new IgnoreComponent { NameContains = rule.NameContains }));
+        }
+
+        private void LegacyFittingsEndPrepVisibilityChanged(object sender, RoutedEventArgs e)
+        {
+            FittingsEndPrepTab.Visibility = EnableLegacyFittingsEndPrepCheckBox.IsChecked == true
+                ? Visibility.Visible
+                : Visibility.Collapsed;
+        }
+
         private void Save_Click(object sender, RoutedEventArgs e)
         {
             try
             {
-                var newConfig = new ApplicationConfig();
+                var newConfig = new ApplicationConfig
+                {
+                    PipeBranchFilter = PipeBranchFilterTextBox.Text.Trim(),
+                    EnableLegacyFittingsEndPrep = EnableLegacyFittingsEndPrepCheckBox.IsChecked == true,
+                    EndPrepDefaultsVersion = Configs.AppConfig.CurrentConfig.EndPrepDefaultsVersion
+                };
 
                 // ===== Pipe =====
                 newConfig.PipeMapParameters = new MapParameters
@@ -1163,6 +1195,7 @@ namespace ParallelSystemsPlugin.UI.Dialogs
                     End1 = (PipeEnd1TextBox.Text ?? string.Empty).Trim(),
                     End2 = (PipeEnd2TextBox.Text ?? string.Empty).Trim(),
                     EndPrep = (PipeEndPrepTextBox.Text ?? string.Empty).Trim(),
+                    HeaderND = PipeHeaderNDTextBox.Text.Trim(),
                     Unconnected = (PipeUnconnectedTextBox.Text ?? string.Empty).Trim(),
                     EnableMapping = PipeEnableUnconnectedMappingCheckbox.IsChecked == true
                 };
@@ -1332,6 +1365,7 @@ namespace ParallelSystemsPlugin.UI.Dialogs
                 newConfig.ToolsConfig.SheetCheckAndBomCheckConfig.ExcludeText = ExcludeText.Text;
 
                 Helpers.Config.Save(newConfig);
+                PropertyMappingMenu.RefreshEndPrepButtons();
 
                 // IMPORTANT:
                 // NO EXPORT HAPPENS HERE.

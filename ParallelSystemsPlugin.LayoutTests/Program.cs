@@ -24,6 +24,8 @@ internal static class Program
     {
         try
         {
+            EndPrepConfigTests.Run();
+            if (args.Contains("--end-prep-config")) return 0;
             CompanyLogoTests.Run();
             PdfConflictTests.ExcelCutListEntryDoesNotInitializePdf();
             if (args.Contains("--description-audit"))

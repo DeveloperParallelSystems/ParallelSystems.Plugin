@@ -12,10 +12,13 @@ namespace ParallelSystemsPlugin.Models.Configs
         public MapParameters PipeMapParameters { get; set; }
         public List<IgnoreComponent> PipeIgnoreComponents { get; set; } 
         public List<EndPrep> PipeEndPreps { get; set; }
+        public string PipeBranchFilter { get; set; }
         public MapParameters FittingsMapParameters { get; set; }
         public List<IgnoreComponent> FittingsIgnoreComponents { get; set; }
         public List<EndPrep> FittingsEndPreps { get; set; }
         public List<AllowedMapFittingsElement> AllowedMapFittingsElements {  get; set; }
+        public bool EnableLegacyFittingsEndPrep { get; set; }
+        public int EndPrepDefaultsVersion { get; set; }
         public MapParameters PipeWeightMapParameters { get; set; }
         public List<ElementsWeight> ElementsWeight { get; set; }
         public MaterialProperties PipeWeightMaterialProperties { get; set; }

@@ -31,7 +31,7 @@
             <TabItem Header="Pipe End Prep">
                 <Grid Margin="10">
                     <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="2*"/>
+                        <ColumnDefinition Width="3*"/>
                         <ColumnDefinition Width="3*"/>
                     </Grid.ColumnDefinitions>
                     <Grid.RowDefinitions>
@@ -44,10 +44,12 @@
                     <GroupBox Header="Map Parameters" Grid.Row="0" Grid.Column="0" Margin="5" FontWeight="Bold">
                         <Grid Margin="10">
                             <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="120"/>
+                                <ColumnDefinition Width="Auto"/>
                                 <ColumnDefinition Width="*"/>
                             </Grid.ColumnDefinitions>
                             <Grid.RowDefinitions>
+                                <RowDefinition Height="Auto"/>
+                                <RowDefinition Height="Auto"/>
                                 <RowDefinition Height="Auto"/>
                                 <RowDefinition Height="Auto"/>
                                 <RowDefinition Height="Auto"/>
@@ -71,6 +73,14 @@
                             <TextBox x:Name="PipeUnconnectedTextBox" Grid.Row="4" Grid.Column="1" Margin="5" FontSize="15"/>
 
                             <CheckBox Content="Enable Mapping" x:Name="PipeEnableUnconnectedMappingCheckbox" Grid.Row="5" Grid.Column="1" Margin="5"></CheckBox>
+
+                            <TextBlock Grid.Row="6" FontSize="15" Text="Branch family/type contains:" VerticalAlignment="Center" Margin="0,5"/>
+                            <TextBox x:Name="PipeBranchFilterTextBox" Grid.Row="6" Grid.Column="1" Margin="5" FontSize="15"
+                                     ToolTip="Only matching pipe fittings are mapped. Leave blank to map pipes only."/>
+
+                            <TextBlock Grid.Row="7" FontSize="15" Text="Branch Header ND:" VerticalAlignment="Center" Margin="0,5"/>
+                            <TextBox x:Name="PipeHeaderNDTextBox" Grid.Row="7" Grid.Column="1" Margin="5" FontSize="15"
+                                     ToolTip="Parameter on matching branch fittings. Leave blank to skip writing Header ND."/>
                         </Grid>
                     </GroupBox>
 
@@ -104,7 +114,7 @@
                     </GroupBox>
 
                     <!-- PipeEndPrep -->
-                    <GroupBox Header="Pipe End Prep" Grid.Row="1" Grid.Column="0" Margin="5" Grid.ColumnSpan="2" FontWeight="Bold">
+                    <GroupBox Header="Pipe and Branch End Prep Rules" Grid.Row="1" Grid.Column="0" Margin="5" Grid.ColumnSpan="2" FontWeight="Bold">
                         <DataGrid x:Name="PipeEndPrepGrid"
                       AutoGenerateColumns="False"
                       CanUserAddRows="False"
@@ -136,7 +146,7 @@
             </TabItem>
 
             <!--Fittings-->
-            <TabItem Header="Fittings End Prep">
+            <TabItem x:Name="FittingsEndPrepTab" Header="Fittings End Prep" Visibility="Collapsed">
                 <Grid Margin="10">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="2*"/>
@@ -1244,6 +1254,16 @@
                         </DataGrid>
                     </GroupBox>
                 </Grid>
+            </TabItem>
+
+            <TabItem Header="Experimental">
+                <StackPanel Margin="24" HorizontalAlignment="Left">
+                    <CheckBox x:Name="EnableLegacyFittingsEndPrepCheckBox"
+                              Content="Enable 'Map Fittings End Prep' (Obselete)"
+                              Checked="LegacyFittingsEndPrepVisibilityChanged"
+                              Unchecked="LegacyFittingsEndPrepVisibilityChanged"
+                              FontSize="15"/>
+                </StackPanel>
             </TabItem>
 
             <TabItem Header="Updates" x:Name="UpdatesTab">

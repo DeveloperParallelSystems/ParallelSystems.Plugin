@@ -5,13 +5,10 @@ using ParallelSystemPlugin.UI; // ProgressWindow
 using ParallelSystemsPlugin;
 using ParallelSystemsPlugin.Configs;
 using System;
-using System.Collections.Generic;
 using System.Diagnostics;
-using System.Reflection;
+using System.Linq;
 using System.Windows;
 using System.Windows.Interop;
-
-// ... (usings unchanged)
 
 namespace ParallelSystemPlugin.Commands
 {
@@ -34,43 +31,53 @@ namespace ParallelSystemPlugin.Commands
             Document doc = uidoc.Document;
             View activeView = uidoc.ActiveView;
 
-            IList<Element> pipes = new FilteredElementCollector(doc, activeView.Id)
-                .OfCategory(BuiltInCategory.OST_PipeCurves)
-                .WhereElementIsNotElementType()
-                .ToElements();
+            var config = AppConfig.CurrentConfig;
+            var pipes = MapPipesCommand.CollectPipes(doc, activeView.Id);
+            var branches = MapPipesCommand.CollectBranches(doc, activeView.Id, config.PipeBranchFilter);
 
-            if (pipes.Count == 0)
+            if (pipes.Count == 0 && branches.Count == 0)
             {
-                AppDialog.Info(uiapp,"Pipe End Prep", "No pipes found in the active view.");
+                AppDialog.Info(uiapp, "Pipe End Prep", "No pipes or matching branch fittings found in the active view.");
                 return Result.Succeeded;
             }
 
-            var pipeConfig = AppConfig.CurrentConfig.PipeMapParameters;
-            string end1 = (pipeConfig?.End1 ?? string.Empty).Trim();
-            string end2 = (pipeConfig?.End2 ?? string.Empty).Trim();
-            string endPrep = (pipeConfig?.EndPrep ?? string.Empty).Trim();
+            var pipeConfig = config.PipeMapParameters;
+            var textParameters = new[] { pipeConfig?.End1, pipeConfig?.End2, pipeConfig?.EndPrep }
+                .Where(name => !string.IsNullOrWhiteSpace(name))
+                .Select(name => name.Trim())
+                .Distinct()
+                .ToList();
+            string headerND = (pipeConfig?.HeaderND ?? string.Empty).Trim();
+            bool clearHeader = branches.Count > 0 && headerND.Length > 0;
 
-            if (string.IsNullOrWhiteSpace(end1) &&
-                string.IsNullOrWhiteSpace(end2) &&
-                string.IsNullOrWhiteSpace(endPrep))
+            if (textParameters.Count == 0 && !clearHeader)
             {
                 AppDialog.Info(
                     uiapp,
                     "Pipe End Prep",
-                    "No pipe mapping parameters are configured, so there is nothing to clear.");
+                    "No end-prep parameters are configured for the targets in this view.");
                 return Result.Succeeded;
             }
 
+            int pipeCount = textParameters.Count > 0 ? pipes.Count : 0;
+            string confirmation = textParameters.Count > 0
+                ? $"Clear {string.Join(", ", textParameters)} on {pipeCount} pipe(s) and {branches.Count} matching branch fitting(s)?"
+                : $"Clear \"{headerND}\" on {branches.Count} matching branch fitting(s)?";
+            if (clearHeader && textParameters.Count > 0)
+                confirmation += $"\n\nThe branch parameter \"{headerND}\" will also be cleared.";
+
             var result = AppDialog.Show(
                "Confirm Clear",
-               "Clear mapped end-prep on pipes?\n\n" +
-               $"This will clear {ParallelSystemsPlugin.Helpers.Config.BuildMapParametersConfig(AppConfig.CurrentConfig.PipeMapParameters, false, false)} on all pipes in the active view.",
+               confirmation,
                MessageDialogIcon.Warning,
                MessageDialogButtons.YesNo);
 
             if (result != MessageDialogResult.Yes)
                 return Result.Succeeded;
 
+            var targets = pipes.Take(pipeCount).Select(pipe => (Element: pipe, IsBranch: false))
+                .Concat(branches.Select(branch => (Element: branch, IsBranch: true)))
+                .ToList();
             int processed = 0, paramResets = 0;
 
             var win = new ProgressWindow();
@@ -80,7 +87,7 @@ namespace ParallelSystemPlugin.Commands
                 new WindowInteropHelper(win).Owner = hwnd;
 
                 win.WindowStartupLocation = WindowStartupLocation.CenterOwner;
-                win.Initialize(pipes.Count, "Clearing Pipe End Prep…", "Procesing…");
+                win.Initialize(targets.Count, "Clearing Pipe End Prep…", "Processing pipes and branch fittings…");
                 win.Show();
 
                 win.Dispatcher.Invoke(() => { }, System.Windows.Threading.DispatcherPriority.Render);
@@ -90,29 +97,31 @@ namespace ParallelSystemPlugin.Commands
                 {
                     tx.Start();
 
-                    foreach (Element pipe in pipes)
+                    foreach (var target in targets)
                     {
-                        if (win.IsCanceled) break;
+                        if (win.IsCanceled)
+                            break;
 
-                        paramResets += ClearParam(pipe, end1);
-                        paramResets += ClearParam(pipe, end2);
-                        paramResets += ClearParam(pipe, endPrep);
+                        foreach (string name in textParameters)
+                            paramResets += ClearParam(target.Element, name);
+                        if (target.IsBranch && clearHeader)
+                            paramResets += ClearParam(target.Element, headerND, allowNumeric: true);
 
                         processed++;
-                        win.UpdateSmart(processed, pipes.Count, $"Clearing… {processed} / {pipes.Count}");
+                        win.UpdateSmart(processed, targets.Count, $"Clearing… {processed} / {targets.Count}");
                     }
 
-                    tx.Commit();
-                    win.UpdateSmart(pipes.Count, pipes.Count, "Finalizing…", force: true);
+                    if (win.IsCanceled)
+                    {
+                        tx.RollBack();
+                        win.Canceled("Clearing Cancelled", processed, "Clearing pipe end prep has been cancelled");
+                        return Result.Cancelled;
+                    }
+                    if (tx.Commit() != TransactionStatus.Committed)
+                        throw new InvalidOperationException("Revit could not commit the end-prep clear operation.");
                 }
 
-                if (win.IsCanceled)
-                {
-                    win.Canceled("Clearing Cancelled", processed, "Clearing pipe end prep has been cancelled");
-                    return Result.Cancelled;
-                }
-
-                win.Done($"Successfully cleared {paramResets} pipe end prep", pipes.Count, "Clearing Pipe End Prep Completed");        
+                win.Done($"Cleared {paramResets} end-prep parameter value(s).", targets.Count, "Clearing Pipe End Prep Completed");
                 return Result.Succeeded;
             }
             catch (Exception ex)
@@ -123,30 +132,24 @@ namespace ParallelSystemPlugin.Commands
             }
         }
 
-        private static int ClearParam(Element e, string paramName)
+        private static int ClearParam(Element e, string paramName, bool allowNumeric = false)
         {
             if (e == null || string.IsNullOrWhiteSpace(paramName))
                 return 0;
 
             Parameter p = e.LookupParameter(paramName.Trim());
-            if (p == null) return 0;
+            if (p == null || p.IsReadOnly) return 0;
 
             try
             {
                 switch (p.StorageType)
                 {
                     case StorageType.String:
-                        if (!string.IsNullOrEmpty(p.AsString())) { p.Set(string.Empty); return 1; }
-                        break;
-                    case StorageType.ElementId:
-                        if (p.AsElementId() != ElementId.InvalidElementId) { p.Set(ElementId.InvalidElementId); return 1; }
-                        break;
-                    case StorageType.Integer:
-                        if (p.AsInteger() != 0) { p.Set(0); return 1; }
-                        break;
-                    case StorageType.Double:
-                        if (Math.Abs(p.AsDouble()) > 1e-09) { p.Set(0.0); return 1; }
-                        break;
+                        return !string.IsNullOrEmpty(p.AsString()) && p.Set(string.Empty) ? 1 : 0;
+                    case StorageType.Integer when allowNumeric:
+                        return p.AsInteger() != 0 && p.Set(0) ? 1 : 0;
+                    case StorageType.Double when allowNumeric:
+                        return Math.Abs(p.AsDouble()) > 1e-09 && p.Set(0.0) ? 1 : 0;
                 }
             }
             catch { /* read-only etc. */ }
