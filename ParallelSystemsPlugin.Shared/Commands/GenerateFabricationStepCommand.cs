@@ -36,7 +36,7 @@ namespace ParallelSystemsPlugin.Commands
             string commandTitle =
                 exportMode == FabricationExportMode.Module
                     ? "Module STEP"
-                    : "Fabrication STEP";
+                    : "Generate STEP";
 
             if (!App.IsUserAuthorized)
             {
@@ -97,6 +97,40 @@ namespace ParallelSystemsPlugin.Commands
                     !ConfirmModuleSelection(uiApp, selection))
                 {
                     return Result.Cancelled;
+                }
+
+                // Keep the original single-file workflow for manual welding
+                // selections. Assembly exports and all cutting exports use
+                // the shared assembly-folder workflow.
+                int exportChoice = 0;
+                StepExportConfiguration configuration = null;
+                List<ElementId> cuttingIds = new List<ElementId>();
+                bool assemblySelected = selection.SelectedAssemblyNames.Count > 0;
+                if (exportMode == FabricationExportMode.Spool)
+                {
+                    cuttingIds = selection.SourceElementIds
+                        .Distinct()
+                        .Where(id => FabricationStepService.GetCuttingComponentType(
+                            doc, doc.GetElement(id)) != null)
+                        .OrderBy(id => id.Value)
+                        .ToList();
+
+                    configuration = StepExportConfiguration.Show(
+                        uiApp, selection.SuggestedFileName, cuttingIds.Count,
+                        assemblySelected);
+
+                    if (configuration == null)
+                        return Result.Cancelled;
+
+                    exportChoice = configuration.ExportChoice;
+
+                    if (exportChoice != 0 && cuttingIds.Count == 0)
+                    {
+                        AppDialog.Warn(uiApp, commandTitle,
+                            "No eligible rigid pipes or shaped branches were selected. " +
+                            "Use Welding STEP only for this selection.");
+                        return Result.Cancelled;
+                    }
                 }
 
                 FabricationPreflightResult preflight =
@@ -196,6 +230,13 @@ namespace ParallelSystemsPlugin.Commands
                 // the complete fabrication generation succeeds without a
                 // blocking issue.
                 temporaryDirectory = CreateTemporaryDirectory();
+
+                if (exportMode == FabricationExportMode.Spool &&
+                    (assemblySelected || exportChoice != 0))
+                {
+                    return GenerateStepSet(uiApp, doc, selection, cuttingIds,
+                        configuration, temporaryDirectory, commandTitle);
+                }
 
                 string temporaryStepPath = Path.Combine(
                     temporaryDirectory,
@@ -394,6 +435,476 @@ namespace ParallelSystemsPlugin.Commands
         }
 
 #if REVIT2025_OR_GREATER
+        // Visual-only fit-up references are a separate, optional post-export pass.
+        // The existing solid export remains authoritative.
+        private sealed class StepExportConfiguration
+        {
+            public int ExportChoice { get; private set; }
+            public bool IncludeMarks { get; private set; }
+            public int MarkCount { get; private set; }
+            public double MarkLengthMm { get; private set; }
+
+            public static StepExportConfiguration Show(
+                UIApplication uiApp, string selectionName, int cuttingCount,
+                bool assemblySelected)
+            {
+                var result = new StepExportConfiguration();
+                var window = new System.Windows.Window
+                {
+                    Title = "GENERATE STEP",
+                    Width = 540,
+                    SizeToContent = System.Windows.SizeToContent.Height,
+                    ResizeMode = System.Windows.ResizeMode.NoResize,
+                    WindowStartupLocation = System.Windows.WindowStartupLocation.CenterScreen,
+                    ShowInTaskbar = false,
+                    FontFamily = new System.Windows.Media.FontFamily("Segoe UI"),
+                    FontSize = 14,
+                    Icon = AppDialog.LoadWindowIcon()
+                };
+                if (uiApp != null && uiApp.MainWindowHandle != IntPtr.Zero)
+                    new System.Windows.Interop.WindowInteropHelper(window).Owner = uiApp.MainWindowHandle;
+
+                var panel = new System.Windows.Controls.StackPanel
+                {
+                    Margin = new System.Windows.Thickness(20)
+                };
+                window.Content = panel;
+                panel.Children.Add(new System.Windows.Controls.TextBlock
+                {
+                    Text = "Selection: " + selectionName + "\nEligible cutting components: " + cuttingCount,
+                    TextWrapping = System.Windows.TextWrapping.Wrap,
+                    Margin = new System.Windows.Thickness(0, 0, 0, 12)
+                });
+
+                var output = new System.Windows.Controls.StackPanel();
+                var welding = MakeRadio("Welding STEP file only", "OutputType");
+                var cutting = MakeRadio("Cutting STEP files only", "OutputType");
+                var both = MakeRadio("Welding + Cutting STEP files", "OutputType");
+                output.Children.Add(welding);
+                output.Children.Add(cutting);
+                output.Children.Add(both);
+                panel.Children.Add(MakeGroup("STEP Output Type", output));
+                cutting.IsEnabled = both.IsEnabled = cuttingCount > 0;
+
+                var options = new System.Windows.Controls.StackPanel();
+                var include = new System.Windows.Controls.CheckBox
+                {
+                    Content = "Include Fit-Up Match Marks",
+                    IsChecked = true,
+                    Margin = new System.Windows.Thickness(0, 0, 0, 8)
+                };
+                options.Children.Add(include);
+                var markPanel = new System.Windows.Controls.StackPanel();
+                markPanel.Children.Add(new System.Windows.Controls.TextBlock
+                {
+                    Text = "Reference marks per connection:"
+                });
+                var two = MakeRadio("2 marks", "ReferenceCount");
+                var four = MakeRadio("4 marks", "ReferenceCount");
+                four.IsChecked = true;
+                markPanel.Children.Add(two);
+                markPanel.Children.Add(four);
+                markPanel.Children.Add(new System.Windows.Controls.TextBlock
+                {
+                    Text = "Marking length (mm):",
+                    Margin = new System.Windows.Thickness(0, 8, 0, 4)
+                });
+                var length = new System.Windows.Controls.TextBox
+                {
+                    Text = "20",
+                    Width = 120,
+                    HorizontalAlignment = System.Windows.HorizontalAlignment.Left
+                };
+                markPanel.Children.Add(length);
+                options.Children.Add(markPanel);
+                panel.Children.Add(MakeGroup("Cutting STEP Options", options));
+
+                var preview = new System.Windows.Controls.TextBlock();
+                panel.Children.Add(MakeGroup("Export Preview", preview));
+                var validation = new System.Windows.Controls.TextBlock
+                {
+                    TextWrapping = System.Windows.TextWrapping.Wrap,
+                    Margin = new System.Windows.Thickness(0, 4, 0, 8)
+                };
+                panel.Children.Add(validation);
+
+                var buttons = new System.Windows.Controls.StackPanel
+                {
+                    Orientation = System.Windows.Controls.Orientation.Horizontal,
+                    HorizontalAlignment = System.Windows.HorizontalAlignment.Right
+                };
+                var buttonStyle = MakeDialogButtonStyle();
+                var generate = new System.Windows.Controls.Button
+                {
+                    Content = "Generate STEP", IsDefault = true,
+                    Style = buttonStyle,
+                    FontWeight = System.Windows.FontWeights.SemiBold,
+                    MinWidth = 130, Height = 36,
+                    Margin = new System.Windows.Thickness(0, 0, 8, 0)
+                };
+                var cancel = new System.Windows.Controls.Button
+                {
+                    Content = "Cancel", IsCancel = true, MinWidth = 96, Height = 36,
+                    Style = buttonStyle
+                };
+                buttons.Children.Add(generate);
+                buttons.Children.Add(cancel);
+                panel.Children.Add(buttons);
+
+                Func<int> getChoice = () => cutting.IsChecked == true ? 1 :
+                    both.IsChecked == true ? 2 : 0;
+                Func<bool> isMarking = () => getChoice() != 0 && include.IsChecked == true;
+                Func<double?> parseLength = () =>
+                {
+                    double value;
+                    if (!double.TryParse(length.Text, System.Globalization.NumberStyles.Float,
+                        System.Globalization.CultureInfo.CurrentCulture, out value) &&
+                        !double.TryParse(length.Text, System.Globalization.NumberStyles.Float,
+                        System.Globalization.CultureInfo.InvariantCulture, out value))
+                        return null;
+                    return value > 0 && !double.IsNaN(value) && !double.IsInfinity(value)
+                        ? (double?)value : null;
+                };
+
+                Action refresh = () =>
+                {
+                    int choice = getChoice();
+                    bool hasCutting = choice != 0 && cuttingCount > 0;
+                    include.IsEnabled = hasCutting;
+                    markPanel.IsEnabled = hasCutting && include.IsChecked == true;
+                    int weldingFiles = choice == 1 ? 0 : 1;
+                    int cuttingFiles = hasCutting ? cuttingCount : 0;
+                    preview.Text = "Welding STEP files: " + weldingFiles + "\n" +
+                        "Cutting STEP files: " + cuttingFiles + "\n" +
+                        "Total STEP files: " + (weldingFiles + cuttingFiles);
+                    bool valid = !isMarking() || parseLength().HasValue;
+                    validation.Text = valid ? "" : "Enter a finite marking length greater than zero.";
+                    generate.IsEnabled = valid && (choice == 0 || cuttingCount > 0);
+                };
+
+                welding.Checked += (s, e) => refresh();
+                cutting.Checked += (s, e) => refresh();
+                both.Checked += (s, e) => refresh();
+                include.Checked += (s, e) => refresh();
+                include.Unchecked += (s, e) => refresh();
+                length.TextChanged += (s, e) => refresh();
+                generate.Click += (s, e) =>
+                {
+                    if (isMarking() && !parseLength().HasValue)
+                        return;
+                    result.ExportChoice = getChoice();
+                    result.IncludeMarks = isMarking();
+                    result.MarkCount = two.IsChecked == true ? 2 : 4;
+                    result.MarkLengthMm = parseLength() ?? 20;
+                    window.DialogResult = true;
+                };
+
+                if (assemblySelected && cuttingCount > 0)
+                    both.IsChecked = true;
+                else
+                    welding.IsChecked = true;
+                refresh();
+                return window.ShowDialog() == true ? result : null;
+            }
+
+            private static System.Windows.Style MakeDialogButtonStyle()
+            {
+                // Match the existing MessageDialog SecondaryButton template without
+                // changing shared dialogs or creating a second hidden Window.
+                return (System.Windows.Style)System.Windows.Markup.XamlReader.Parse(
+                    @"<Style xmlns=""http://schemas.microsoft.com/winfx/2006/xaml/presentation""
+       xmlns:x=""http://schemas.microsoft.com/winfx/2006/xaml""
+       TargetType=""Button"">
+            <Setter Property=""MinWidth"" Value=""100""/>
+            <Setter Property=""Height"" Value=""36""/>
+            <Setter Property=""Foreground"" Value=""{DynamicResource {x:Static SystemColors.ControlTextBrushKey}}""/>
+            <Setter Property=""Background"" Value=""Transparent""/>
+            <Setter Property=""FontWeight"" Value=""Normal""/>
+            <Setter Property=""BorderBrush"" Value=""{DynamicResource {x:Static SystemColors.ControlDarkBrushKey}}""/>
+            <Setter Property=""BorderThickness"" Value=""1.5""/>
+            <Setter Property=""Cursor"" Value=""Hand""/>
+            <Setter Property=""HorizontalAlignment"" Value=""Right""/>
+            <Setter Property=""Template"">
+                <Setter.Value>
+                    <ControlTemplate TargetType=""Button"">
+                        <Border x:Name=""Border""
+                                Background=""{TemplateBinding Background}""
+                                BorderBrush=""{TemplateBinding BorderBrush}""
+                                BorderThickness=""{TemplateBinding BorderThickness}""
+                                CornerRadius=""12""
+                                SnapsToDevicePixels=""True"">
+                            <ContentPresenter HorizontalAlignment=""Center""
+                                              VerticalAlignment=""Center""
+                                              Margin=""10,0""
+                                              RecognizesAccessKey=""True""/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property=""IsMouseOver"" Value=""True"">
+                                <Setter TargetName=""Border"" Property=""Background"" Value=""#0F000000""/>
+                            </Trigger>
+                            <Trigger Property=""IsPressed"" Value=""True"">
+                                <Setter TargetName=""Border"" Property=""Background"" Value=""#1A000000""/>
+                            </Trigger>
+                            <Trigger Property=""IsKeyboardFocused"" Value=""True"">
+                                <Setter TargetName=""Border"" Property=""BorderBrush""
+                                        Value=""{DynamicResource {x:Static SystemColors.HighlightBrushKey}}""/>
+                            </Trigger>
+                            <Trigger Property=""IsEnabled"" Value=""False"">
+                                <Setter TargetName=""Border"" Property=""Opacity"" Value=""0.5""/>
+                                <Setter Property=""Cursor"" Value=""Arrow""/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>");
+            }
+
+            private static System.Windows.Controls.RadioButton MakeRadio(string text, string group)
+            {
+                return new System.Windows.Controls.RadioButton
+                {
+                    Content = text,
+                    GroupName = group,
+                    Margin = new System.Windows.Thickness(0, 4, 0, 4)
+                };
+            }
+
+            private static System.Windows.Controls.GroupBox MakeGroup(string title, object content)
+            {
+                return new System.Windows.Controls.GroupBox
+                {
+                    Header = title,
+                    Content = content,
+                    Padding = new System.Windows.Thickness(10),
+                    Margin = new System.Windows.Thickness(0, 0, 0, 10)
+                };
+            }
+        }
+
+        private sealed class StepSetItem
+        {
+            public string FileName { get; set; }
+            public ElementId CuttingElementId { get; set; }
+            public FabricationStepResult Result { get; set; }
+            public bool Saved { get; set; }
+        }
+
+        private static Result GenerateStepSet(
+            UIApplication uiApp,
+            Document doc,
+            FabricationSelection selection,
+            IList<ElementId> cuttingIds,
+            StepExportConfiguration configuration,
+            string temporaryDirectory,
+            string commandTitle)
+        {
+            int exportChoice = configuration.ExportChoice;
+            string baseName = selection.SuggestedFileName.Trim().TrimEnd('.');
+            if (string.IsNullOrWhiteSpace(baseName))
+                baseName = "Fabrication-Spool";
+
+            var items = new List<StepSetItem>();
+            if (exportChoice != 1)
+                items.Add(new StepSetItem { FileName = baseName + ".step" });
+
+            if (exportChoice != 0)
+            {
+                for (int index = 0; index < cuttingIds.Count; index++)
+                {
+                    ElementId id = cuttingIds[index];
+                    string type = FabricationStepService.GetCuttingComponentType(
+                        doc, doc.GetElement(id));
+                    items.Add(new StepSetItem
+                    {
+                        FileName = baseName + "-CUT-" +
+                            (index + 1).ToString("D3", System.Globalization.CultureInfo.InvariantCulture) +
+                            "-" + type + ".step",
+                        CuttingElementId = id
+                    });
+                }
+            }
+
+            string destination;
+            using (var dialog = new System.Windows.Forms.FolderBrowserDialog())
+            {
+                dialog.Description = "Select the parent folder for " + baseName + " STEPFILE";
+                dialog.ShowNewFolderButton = true;
+                if (dialog.ShowDialog() != System.Windows.Forms.DialogResult.OK)
+                    return Result.Cancelled;
+                destination = Path.Combine(dialog.SelectedPath, baseName + " STEPFILE");
+            }
+
+            // Never silently replace an earlier fabrication delivery. Allow
+            // non-conflicting modes to be exported into the same folder.
+            var conflicts = items.Where(x =>
+                File.Exists(Path.Combine(destination, x.FileName)) ||
+                Directory.Exists(Path.Combine(destination, x.FileName)))
+                .Select(x => x.FileName).ToList();
+            if (conflicts.Count > 0 || File.Exists(destination))
+            {
+                AppDialog.ShowDetailed(uiApp, commandTitle,
+                    "Existing output would be overwritten.",
+                    "Choose a different parent folder or move the existing files first. Nothing was generated.",
+                    string.Join(Environment.NewLine, conflicts), MessageDialogIcon.Warning);
+                return Result.Cancelled;
+            }
+
+            var details = new StringBuilder();
+            bool markingRequested = exportChoice != 0 && configuration.IncludeMarks;
+            if (markingRequested)
+            {
+                details.AppendLine("FIT-UP MATCH MARKS (visual proof of concept only)");
+                details.AppendLine("Requested references per connection: " + configuration.MarkCount);
+                details.AppendLine("Requested length (mm): " +
+                    configuration.MarkLengthMm.ToString("G", System.Globalization.CultureInfo.InvariantCulture));
+                details.AppendLine("Original solids are preserved. Not validated for CAM or fabrication.");
+                details.AppendLine();
+            }
+
+            // When references are requested, stage every solid first. This allows
+            // the marking pass to check both components of each selected connection.
+            // When disabled, keep the existing generate-and-publish behavior.
+            var generatedItems = new List<StepSetItem>();
+            foreach (StepSetItem item in items)
+            {
+                try
+                {
+                    string temporaryPath = Path.Combine(temporaryDirectory, item.FileName);
+                    bool markItem = markingRequested && item.CuttingElementId != null;
+                    item.Result = FabricationStepService.Generate(uiApp, selection,
+                        temporaryPath, item.CuttingElementId,
+                        markItem ? configuration.MarkCount : 0,
+                        markItem ? configuration.MarkLengthMm : 0);
+                    if (item.Result == null || !item.Result.Succeeded ||
+                        string.IsNullOrWhiteSpace(item.Result.StepFilePath) ||
+                        !File.Exists(item.Result.StepFilePath) ||
+                        new FileInfo(item.Result.StepFilePath).Length == 0)
+                    {
+                        details.AppendLine("FAILED: " + item.FileName);
+                        if (item.CuttingElementId != null)
+                            details.AppendLine("Source element ID: " + item.CuttingElementId);
+                        details.AppendLine(item.Result?.BuildDetailedMessage() ?? "No verified STEP file was returned.");
+                        details.AppendLine();
+                        continue;
+                    }
+
+                    if (markingRequested)
+                        generatedItems.Add(item);
+                    else
+                        PublishStepSetItem(doc, selection, destination, item, false, details);
+                }
+                catch (Autodesk.Revit.Exceptions.OperationCanceledException)
+                {
+                    details.AppendLine("CANCELLED: " + item.FileName + ". Remaining exports were not attempted.");
+                    break;
+                }
+                catch (Exception ex)
+                {
+                    details.AppendLine("FAILED: " + item.FileName + " - " + ex.Message);
+                }
+            }
+
+            if (markingRequested)
+            {
+                // This method only publishes validated copies to the private
+                // staging results; a rejected marking pass retains the original
+                // unmarked solid files, including any successfully exported set.
+                FabricationStepService.ApplyVisualFitUpReferences(generatedItems
+                    .Where(x => x.CuttingElementId != null).Select(x => x.Result).ToList());
+                foreach (StepSetItem item in generatedItems)
+                {
+                    try
+                    {
+                        PublishStepSetItem(doc, selection, destination, item, true, details);
+                    }
+                    catch (Exception ex)
+                    {
+                        details.AppendLine("FAILED TO SAVE: " + item.FileName + " - " + ex.Message);
+                    }
+                }
+            }
+
+            int saved = items.Count(x => x.Saved);
+            int weldingSaved = items.Count(x => x.Saved && x.CuttingElementId == null);
+            int cuttingSaved = items.Count(x => x.Saved && x.CuttingElementId != null);
+            int cuttingRequested = items.Count(x => x.CuttingElementId != null);
+            int markedFiles = items.Count(x => x.Saved && x.CuttingElementId != null && x.Result.VisualReferenceCount > 0);
+            int markedCurves = items.Where(x => x.Saved && x.CuttingElementId != null).Sum(x => x.Result.VisualReferenceCount);
+            bool allSaved = saved == items.Count;
+            bool marksComplete = markingRequested && cuttingRequested > 0 && cuttingSaved == cuttingRequested &&
+                items.Where(x => x.CuttingElementId != null).All(x => x.Saved && x.Result.VisualMarkingComplete);
+            string markingSummary = exportChoice == 0
+                ? "Not applicable (welding only)"
+                : !markingRequested
+                    ? "Disabled"
+                    : markedCurves + " visual-only curve(s) embedded in " + markedFiles + " / " + cuttingRequested +
+                        " cutting file(s). " + (marksComplete ? "Requested plans complete; verify in viewer." : "Some references omitted; see details.");
+            if (markingRequested && !allSaved)
+                details.AppendLine("WARNING: not every selected file was saved; do not assume a complete paired reference set.");
+            AppDialog.ShowDetailed(uiApp, commandTitle,
+                allSaved
+                    ? (markingRequested
+                        ? (marksComplete ? "STEP solids and visual-only references saved. Viewer verification required."
+                                         : "STEP solids saved; some requested references were not generated.")
+                        : "All requested STEP files were generated.")
+                    : "STEP generation did not complete for every requested file.",
+                "Welding files saved: " + weldingSaved + "\n" +
+                "Cutting files saved: " + cuttingSaved + "\n" +
+                "Saved: " + saved + " / " + items.Count + "\n" +
+                "Not saved: " + (items.Count - saved) + "\n" +
+                "Fit-up match marks: " + markingSummary + "\n\n" + destination,
+                details.ToString(),
+                allSaved && (!markingRequested || marksComplete) ? MessageDialogIcon.Success : MessageDialogIcon.Warning);
+
+            // Revit can roll back command changes when Failed is returned.
+            // Keep an already saved welding inspection model on partial success.
+            return saved > 0 ? Result.Succeeded : Result.Failed;
+        }
+
+        private static void PublishStepSetItem(Document doc, FabricationSelection selection,
+            string destination, StepSetItem item, bool markingRequested, StringBuilder details)
+        {
+            Directory.CreateDirectory(destination);
+            string outputPath = Path.Combine(destination, item.FileName);
+            // Stage the copy on the destination volume, then publish without
+            // overwrite (including a concurrent collision).
+            string pendingPath = Path.Combine(destination, "." + Guid.NewGuid().ToString("N") + ".pending");
+            try
+            {
+                File.Copy(item.Result.StepFilePath, pendingPath, false);
+                if (new FileInfo(pendingPath).Length == 0)
+                    throw new IOException("The staged STEP file is empty.");
+                File.Move(pendingPath, outputPath);
+            }
+            finally
+            {
+                TryDeleteFile(pendingPath);
+            }
+
+            item.Saved = true;
+            item.Result.StepFilePath = outputPath;
+            details.AppendLine("SAVED: " + item.FileName);
+            if (item.CuttingElementId != null)
+                details.AppendLine("Source element ID: " + item.CuttingElementId);
+            if (markingRequested && item.CuttingElementId != null)
+                details.AppendLine("MARKING: " + (item.Result.VisualMarkingStatus ?? "No verified references."));
+            details.AppendLine(item.Result.BuildDetailedMessage());
+            details.AppendLine();
+
+            try
+            {
+                FabricationProcessedRegistry.MarkProcessed(doc,
+                    item.CuttingElementId == null
+                        ? selection.SourceElementIds
+                        : new List<ElementId> { item.CuttingElementId });
+            }
+            catch (Exception ex)
+            {
+                details.AppendLine("WARNING: Ready status could not be updated: " + ex.Message);
+            }
+        }
+
         private static bool ConfirmModuleSelection(
             UIApplication uiApp,
             FabricationSelection selection)

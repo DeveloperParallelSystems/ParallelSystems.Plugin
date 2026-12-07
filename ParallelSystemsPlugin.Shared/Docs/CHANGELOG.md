@@ -1,5 +1,34 @@
 ﻿# Changelog
 
+## 1.18.6 - Visual Fit-Up Reference Geometry (Internal / Visual UAT accepted; 2026-11-25)
+
+- Integrates the standalone STEP curve representation accepted in the supplied Fusion diagnostic sample.
+- Reuses resolved perpendicular radial shaped-branch connections; dynamically places two or four matching reference curves near the branch saddle and corresponding header footprint. Default length is 20 mm; provisional setback is 1 mm.
+- Validates proposed reference samples against the generated exterior cylindrical faces, converts project coordinates using the existing component-centred STEP origin, and checks the native AP242 units, identity placements and matching cylinder before appending standalone reference geometry to a separate staged copy.
+- Requires matching reference plans for both selected sides of a connection; rejected reference batches retain unmarked solids. Reports actual embedded curve counts and unsupported contexts separately.
+- Keeps welding and marking-disabled output paths, filenames, original solid entities, overwrite protection and temporary model cleanup.
+- The user confirmed the local visual marking implementation is satisfactory. Full cross-version regression testing remains outstanding.
+- Polished the Generate STEP configuration window: removed the explanatory paragraph, matched the rounded outline buttons of the existing custom message dialog, and centered the window on the screen. The CAM/fabrication limitation remains in the export summary and documentation.
+- This is a visual-only proof of concept, not approved for CAM or fabrication. Root Directory.Build.props is not supplied and must be verified locally.
+
+## 1.18.5 - Fit-Up Match Mark Configuration (Internal / Unreleased; partial, 2026-11-25)
+
+- Replaced the Generate STEP output choice with a configuration window showing the actual selection and dynamic file counts.
+- Added optional fit-up match-mark settings for cutting modes: two or four requested references, default four, and a validated positive finite length defaulting to 20 mm.
+- Marking is a visual proof-of-concept configuration only. Standalone reference-curve export is unverified; no marks are generated or embedded. The dialog and result summary explicitly report this limitation.
+- Corrected literal escaped newline sequences in the selection header, dynamic export preview and export result summary; marking geometry remains outstanding.
+- Kept the existing solid generation, assembly folder, naming, overwrite protection, manual welding workflow and cutting cleanup paths unchanged.
+- Local Revit build/export and separate-curve verification remain outstanding. Proposed patch version assumes the supplied x64 build metadata (1.18.4) reflects the current centralized release.
+
+## 1.18.4 - GENERATE STEP Enhancement (retrospective entry)
+
+- Renamed SPOOL STEP to GENERATE STEP.
+- Added welding-only, cutting-only and combined output modes.
+- Added individual rigid pipe and shaped-branch STEP exports using the existing assembly calculation context.
+- Added sequential assembly-based cutting filenames and consolidated files in one assembly folder.
+- Preserved manual single-component export, protected batch output against overwrites, and reported export failures.
+- Version attribution is based on supplied x64 Debug/Release generated assembly metadata; the root version props were not included in this source archive.
+
 ## 1.18.3 - Procurement Report Corrections (2026-11-20)
 
 - Field Material Report includes active-view field material even when the item or its connections are site-measured and Include Site-Measure Items is disabled. Package lookup no longer excludes these items.

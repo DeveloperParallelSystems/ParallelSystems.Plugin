@@ -464,6 +464,17 @@ namespace ParallelSystemsPlugin.Fabrication
             });
         }
 
+        internal static string GetCuttingComponentType(Document doc, Element element)
+        {
+            if (!IsSupportedSourceElement(element))
+                return null;
+
+            if (element is Pipe)
+                return "PIPE";
+
+            return IsShapedBranchLike(doc, element) ? "BRANCH" : null;
+        }
+
         private static bool IsSupportedSourceElement(Element element)
         {
             return IsPipingNetworkElement(element) &&
