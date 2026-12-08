@@ -102,7 +102,7 @@ The ParallelSystems ribbon is created when Revit starts. Protected commands beco
 **Map Pipe End Prep**
 
 - Processes pipes and branch fittings in the active view. The command includes pipe fittings whose family or type name contains `branch`.
-- Reads the connected elements at each end and uses the same mapping table for both target categories. The default `ferrule` rule maps ferrules to `BE`.
+- Reads the connected elements at each end. A connected Revit Pipe gets `SC` based on its element type. Other connections use the same mapping table for pipes and branch fittings. The default `ferrule` rule maps ferrules to `BE`.
 - Writes whichever End 1, End 2, and Pipe End Prep parameters are configured. Each output is optional and works independently; blank fields are ignored.
 - Uses the configured mapping table, ignored-component rules, and unconnected value.
 - Checks that the configured End 1, End 2, and End Prep outputs are writable Text instance parameters on the applicable targets. If a parameter is missing, you can confirm creation or extension of its binding to Pipes or Pipe Fittings. The command rechecks updated bindings before writing.
@@ -116,7 +116,7 @@ The ParallelSystems ribbon is created when Revit starts. Protected commands beco
 
 - This legacy split button is hidden by default. To show it and the Fittings End Prep settings tab, enable it under Configurations > Experimental and save.
 - Processes fitting families allowed by Configurations > Fittings End Prep.
-- Uses connector and connected-element evidence to populate the configured fitting parameters.
+- Uses the same type-based `SC` code for connected Revit Pipes. Other connected elements use the fittings rules.
 - Applies the allowed-family list, ignored-component list, end-prep mapping table, and unconnected value.
 
 **Clear Fittings End Prep**

@@ -14,6 +14,9 @@ internal static class EndPrepConfigTests
             !defaults.FittingsEndPreps.Any(rule => rule.NameContains == keyword)), "Schedule defaults must be removed.");
         Require(HasRule(defaults.PipeEndPreps, "ferrule", "BE") &&
             HasRule(defaults.FittingsEndPreps, "ferrule", "BE"), "Both defaults must map ferrules.");
+        Require(Config.GetEndPrepCode(defaults.PipeEndPreps, "TUBE DN50") == null &&
+            Config.GetEndPrepCode(defaults.FittingsEndPreps, "TUBE DN50") == null,
+            "A component name containing TUBE must no longer imply SC.");
 
         var saved = JsonConvert.DeserializeObject<ApplicationConfig>("""
             {
@@ -55,6 +58,7 @@ internal static class EndPrepConfigTests
             "Reopening saved settings must preserve the toggle, blank destinations and deleted rules.");
 
         VerifySharedRulesMigration();
+        VerifyTubeRuleMigration();
         Console.WriteLine("PASS: End-prep defaults, legacy settings upgrade, and configuration round trip.");
     }
 
@@ -91,6 +95,29 @@ internal static class EndPrepConfigTests
     private static bool HasRule(IEnumerable<EndPrep> rules, string name, string value)
     {
         return rules.Any(rule => rule.NameContains == name && rule.Value == value);
+    }
+
+    private static void VerifyTubeRuleMigration()
+    {
+        var config = JsonConvert.DeserializeObject<ApplicationConfig>("""
+            {
+              "EndPrepDefaultsVersion": 3,
+              "PipeEndPreps": [
+                { "NameContains": " tube ", "Value": "sc" },
+                { "NameContains": "tube cap", "Value": "SC" }
+              ],
+              "FittingsEndPreps": [
+                { "NameContains": "TUBE", "Value": "SC" },
+                { "NameContains": "TUBE", "Value": "PE" }
+              ]
+            }
+            """);
+        Config.ApplyDefaults(config, Config.GetDefaultConfig());
+        Config.UpgradeEndPrepDefaults(config);
+
+        Require(config.PipeEndPreps.Count == 1 && HasRule(config.PipeEndPreps, "tube cap", "SC") &&
+            config.FittingsEndPreps.Count == 1 && HasRule(config.FittingsEndPreps, "TUBE", "PE"),
+            "Upgrade must remove the exact TUBE-to-SC rule from both tables and preserve custom rules.");
     }
 
     private static void Require(bool condition, string message)

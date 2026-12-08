@@ -21,6 +21,8 @@ namespace ParallelSystemsPlugin.Helpers
         #region Pipes
         public static class Pipes
         {
+            internal const string ConnectedPipeEndPrep = "SC";
+
             public static bool IsIgnoreComponents(Element e, Dictionary<ElementId, string> nameCache)
             {
                 string nm = GetBestName(e.Document, e, nameCache).ToLowerInvariant();
@@ -158,23 +160,6 @@ namespace ParallelSystemsPlugin.Helpers
                     ?.Value;
             }
 
-            public static string GetPossiblePipeCode(List<string> pipeNames)
-            {
-                string result = string.Empty;
-
-                foreach (var pipeName in pipeNames)
-                {
-                    string pipeCode = GetElementValue(pipeName);
-
-                    if (!string.IsNullOrEmpty(pipeCode))
-                    {
-                        result = pipeCode;
-                        break;
-                    }
-                }
-
-                return result;
-            }
         }
         #endregion
         #region PipeWeight
@@ -287,9 +272,7 @@ namespace ParallelSystemsPlugin.Helpers
 
         public static bool IsPipe(Element element)
         {
-            var param = element?.LookupParameter("Family and Type");
-            var value = param?.AsValueString() ?? param?.AsString() ?? "";
-            return value.Contains("pipe") && !value.Contains("fittings");
+            return element is Pipe;
         }
         public static bool HasParam(Element e, string name)
         {

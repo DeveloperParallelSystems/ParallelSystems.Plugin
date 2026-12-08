@@ -179,7 +179,6 @@ namespace ParallelSystemPlugin.Commands
             int headerIssues = 0;
             var nameCache = new Dictionary<ElementId, string>();
             var cmCache = new Dictionary<ElementId, ConnectorManager>();
-            var isPipeCache = new Dictionary<ElementId, bool>();
             var diameterCache = new Dictionary<ElementId, double?>();
             string unconnected = pipeConfig.EnableMapping && !string.IsNullOrWhiteSpace(pipeConfig.Unconnected)
                 ? pipeConfig.Unconnected
@@ -210,8 +209,7 @@ namespace ParallelSystemPlugin.Commands
 
                         List<Element> neighbors = null;
                         var ordered = target.IsBranch
-                            ? MapBranch(doc, target.Element, pipeConfig, unconnected, nameCache, cmCache, isPipeCache,
-                                out neighbors)
+                            ? MapBranch(doc, target.Element, pipeConfig, unconnected, nameCache, cmCache, out neighbors)
                             : MapPipe(doc, target.Element, nameCache, cmCache);
 
                         WriteTextMapping(target.Element, end1, ordered.c1Out ?? unconnected);
@@ -221,7 +219,7 @@ namespace ParallelSystemPlugin.Commands
                         if (target.IsBranch && writeHeader)
                         {
                             Parameter destination = target.Element.LookupParameter(headerND);
-                            double? diameter = MapFittingsCommand.GetLargestConnectedPipeDiameter(neighbors, isPipeCache, diameterCache);
+                            double? diameter = MapFittingsCommand.GetLargestConnectedPipeDiameter(neighbors, diameterCache);
                             if (destination == null || destination.IsReadOnly ||
                                 (destination.StorageType != StorageType.Double &&
                                  destination.StorageType != StorageType.Integer &&
@@ -293,7 +291,7 @@ namespace ParallelSystemPlugin.Commands
         private static (string c1Out, string c2Out, string prepOut) MapBranch(
             Document doc, Element branch, MapParameters config, string unconnected,
             Dictionary<ElementId, string> nameCache, Dictionary<ElementId, ConnectorManager> cmCache,
-            Dictionary<ElementId, bool> isPipeCache, out List<Element> neighbors)
+            out List<Element> neighbors)
         {
             neighbors = MapFittingsCommand.GetConnectedMainEnds(branch, cmCache, owner => IsIgnoredConnection(owner, nameCache));
             Element first = neighbors.Count > 0 ? neighbors[0] : null;
@@ -303,11 +301,11 @@ namespace ParallelSystemPlugin.Commands
             string prep1 = first == null ? null : MapToEndPrep(name1, first);
             string prep2 = second == null ? null : MapToEndPrep(name2, second);
 
-            string pipeCode = MapFittingsCommand.IsPipe(first, isPipeCache) ? prep1 : null;
-            if (string.IsNullOrEmpty(pipeCode) && MapFittingsCommand.IsPipe(second, isPipeCache))
-                pipeCode = prep2;
+            string pipeCode = Elements.IsPipe(first) || Elements.IsPipe(second)
+                ? Elements.Pipes.ConnectedPipeEndPrep
+                : string.Empty;
 
-            MapFittingsCommand.OrderEnds(pipeCode ?? string.Empty, ref name1, ref name2, ref prep1, ref prep2);
+            MapFittingsCommand.OrderEnds(pipeCode, ref name1, ref name2, ref prep1, ref prep2);
             if (config.EnableMapping)
             {
                 prep1 = string.IsNullOrEmpty(prep1) ? config.Unconnected : prep1;
@@ -943,7 +941,7 @@ namespace ParallelSystemPlugin.Commands
 
 
             
-            if (!IsIgnoredConnection(elem, nameCache))
+            if (Elements.IsPipe(elem) || !IsIgnoredConnection(elem, nameCache))
                 return elem;
 
             var cm = GetConnectorManager(elem, cmCache);
@@ -1077,6 +1075,9 @@ namespace ParallelSystemPlugin.Commands
 
         private static string MapToEndPrep(string name, Element connectedElement)
         {
+            if (Elements.IsPipe(connectedElement))
+                return Elements.Pipes.ConnectedPipeEndPrep;
+
             if (string.IsNullOrWhiteSpace(name) || name == "Unconnected")
                 return null;
 
@@ -1090,48 +1091,14 @@ namespace ParallelSystemPlugin.Commands
 
         private static (string c1Out, string c2Out, string prepOut) AlphabeticalReorder(string c1Name, string c2Name, Element c1Element, Element c2Element)
         {
-            var items = new[]
+            var pairs = new List<(string Code, string Name)>
             {
-                new
-                {
-                    Code = MapToEndPrep(c1Name, c1Element),
-                    Name = c1Name,
-                    IsPipe = Elements.IsPipe(c1Element)
-                },
-                new
-                {
-                    Code = MapToEndPrep(c2Name, c2Element),
-                    Name = c2Name,
-                    IsPipe = Elements.IsPipe(c2Element)
-                }
+                (MapToEndPrep(c1Name, c1Element), c1Name),
+                (MapToEndPrep(c2Name, c2Element), c2Name)
             };
-
-            var pipeConfigs = AppConfig.CurrentConfig.PipeMapParameters;
-
-            var pairs = new List<(string code, string name)>();
-
-            foreach (var item in items)
-            {
-                // Add if code exists OR element is NOT a pipe
-                if (!string.IsNullOrEmpty(item.Code) || !item.IsPipe)
-                {
-                    pairs.Add((item.Code, item.Name));
-                }
-            }
-
-            pairs.Sort((a, b) => string.CompareOrdinal(a.code, b.code));
-
-            while (pairs.Count < 2)
-            {
-                if (pipeConfigs.EnableMapping && pipeConfigs.Unconnected != string.Empty)
-                    pairs.Add((pipeConfigs.Unconnected, "Unconnected"));
-                else
-                    pairs.Add((null, "Unconnected"));
-            }
-
-            string prep = string.Join("-", pairs.Where(p => !string.IsNullOrEmpty(p.code)).Select(p => p.code));
-
-            return (pairs[0].name, pairs[1].name, prep);
+            pairs.Sort((a, b) => string.CompareOrdinal(a.Code, b.Code));
+            string prep = string.Join("-", pairs.Select(pair => pair.Code).Where(code => !string.IsNullOrEmpty(code)));
+            return (pairs[0].Name, pairs[1].Name, prep);
         }
 
     }

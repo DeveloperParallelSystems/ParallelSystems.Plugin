@@ -118,7 +118,6 @@ namespace ParallelSystemPlugin.Commands
             // Caches
             Dictionary<ElementId, string> bestNameCache = new Dictionary<ElementId, string>();
             Dictionary<ElementId, string> famNameLower = new Dictionary<ElementId, string>();
-            Dictionary<ElementId, bool> isPipeCache = new Dictionary<ElementId, bool>();
             Dictionary<ElementId, ConnectorManager> cmCache = new Dictionary<ElementId, ConnectorManager>();
             Dictionary<ElementId, string> endPrepCache = new Dictionary<ElementId, string>();
             var diameterCache = new Dictionary<ElementId, double?>();
@@ -173,7 +172,7 @@ namespace ParallelSystemPlugin.Commands
                         Element c2Elem = neigh.Count > 1 ? neigh[1] : null;
 
                         // Inspect connected pipes, take the largest diameter
-                        double? maxDiamFt = GetLargestConnectedPipeDiameter(neigh, isPipeCache, diameterCache);
+                        double? maxDiamFt = GetLargestConnectedPipeDiameter(neigh, diameterCache);
 
                         string defaultUnconnectedValue = "Unconnected";
                         
@@ -187,74 +186,26 @@ namespace ParallelSystemPlugin.Commands
                         string c2Name = c2Elem != null ? GetBestName(doc, c2Elem, bestNameCache) : strUnconnected;
 
                         // End-preps (base mapping)
-                        string prep1 = MapToEndPrep(doc, c1Elem, bestNameCache, famNameLower, isPipeCache, endPrepCache);
-                        string prep2 = MapToEndPrep(doc, c2Elem, bestNameCache, famNameLower, isPipeCache, endPrepCache);
+                        string prep1 = MapToEndPrep(doc, c1Elem, bestNameCache, famNameLower, endPrepCache);
+                        string prep2 = MapToEndPrep(doc, c2Elem, bestNameCache, famNameLower, endPrepCache);
+                        bool hasConnectedPipe = Elements.IsPipe(c1Elem) || Elements.IsPipe(c2Elem);
 
-                        string nippleCode = ParallelSystemsPlugin.Helpers.Elements.Fittings.GetElementValue("nipple") ?? "";
-                        string pipeCode = "";
-
-                        if (IsPipe(c1Elem, isPipeCache))
-                            pipeCode = prep1;
-                        else if(string.IsNullOrEmpty(pipeCode) && IsPipe(c2Elem, isPipeCache))
-                            pipeCode = prep2;
-                        else
-                            pipeCode = Elements.Fittings.GetPossiblePipeCode(doc.GetAllPipeNames());
-
-                        // Nipple overrides (from Python)
-                        bool nipple = IsNipple(fitting);
-                        
-                        if (nipple)
+                        if (IsNipple(fitting) && !hasConnectedPipe)
                         {
-                            bool p1Pipe = IsPipe(c1Elem, isPipeCache);
-                            bool p2Pipe = IsPipe(c2Elem, isPipeCache);
-
-                            if (p1Pipe ^ p2Pipe)
+                            string nippleCode = Elements.Fittings.GetElementValue("nipple") ?? string.Empty;
+                            if (prep1 != nippleCode && prep2 != nippleCode)
                             {
-                                //// Exactly one pipe connected
-                                //if (p1Pipe) 
-                                //{ 
-                                //    //c1elem is pipe
-                                //    prep1 = "SC"; 
-                                //    prep2 = "THR"; 
-                                //}
-                                //else 
-                                //{ 
-                                //    //c2 elem is pipe
-                                //    prep1 = "THR"; 
-                                //    prep2 = "SC"; 
-                                //}
+                                if (prep2 == Elements.Pipes.ConnectedPipeEndPrep && prep1 != Elements.Pipes.ConnectedPipeEndPrep)
+                                    prep1 = nippleCode;
+                                else
+                                    prep2 = nippleCode;
                             }
-                            else
-                            {
 
-                                // Ensure at least one THR; favor C2 for determinism
-                                if (prep1 != nippleCode && prep2 != nippleCode)
-                                {
-                                    if (prep1 == pipeCode && prep2 != pipeCode)
-                                        prep2 = nippleCode;
-                                    else if (prep2 == pipeCode && prep1 != pipeCode)
-                                        prep1 = nippleCode;
-                                    else prep2 = nippleCode;
-                                }
-                                // If both THR, keep only C2 = THR
-                                if (prep1 == nippleCode && prep2 == nippleCode)
-                                    prep1 = null;
-
-                                //// Ensure at least one THR; favor C2 for determinism
-                                //if (prep1 != "THR" && prep2 != "THR")
-                                //{
-                                //    if (prep1 == "SC" && prep2 != "SC") 
-                                //        prep2 = "THR";
-                                //    else if (prep2 == "SC" && prep1 != "SC") 
-                                //        prep1 = "THR";
-                                //    else prep2 = "THR";
-                                //}
-                                //// If both THR, keep only C2 = THR
-                                //if (prep1 == "THR" && prep2 == "THR") 
-                                //    prep1 = null;
-                            }
+                            if (prep1 == nippleCode && prep2 == nippleCode)
+                                prep1 = null;
                         }
 
+                        string pipeCode = hasConnectedPipe ? Elements.Pipes.ConnectedPipeEndPrep : string.Empty;
                         OrderEnds(pipeCode, ref c1Name, ref c2Name, ref prep1, ref prep2);
 
                         // Final joined code
@@ -466,7 +417,7 @@ namespace ParallelSystemPlugin.Commands
             long key = RevitApiCompatibility.GetElementIdValue(elem.Id);
             if (depth > 8 || !visited.Add(key)) return null;
 
-            if (!isIgnored(elem))
+            if (Elements.IsPipe(elem) || !isIgnored(elem))
                 return elem;
 
             ConnectorManager cm = GetConnectorManager(elem, cmCache);
@@ -494,20 +445,14 @@ namespace ParallelSystemPlugin.Commands
             Element elem,
             Dictionary<ElementId, string> bestNameCache,
             Dictionary<ElementId, string> famNameLower,
-            Dictionary<ElementId, bool> isPipeCache,
             Dictionary<ElementId, string> endPrepCache)
         {
             if (elem == null) return null;
+            if (Elements.IsPipe(elem)) return Elements.Pipes.ConnectedPipeEndPrep;
 
             string cached;
             if (endPrepCache.TryGetValue(elem.Id, out cached))
                 return cached;
-
-            //if (IsPipe(elem, isPipeCache))
-            //{
-            //    endPrepCache[elem.Id] = "SC";
-            //    return "SC";
-            //}
 
             string nameLower = GetBestName(doc, elem, bestNameCache).ToLowerInvariant();
             string famLower = GetFamilyNameLower(elem, famNameLower);
@@ -566,13 +511,12 @@ namespace ParallelSystemPlugin.Commands
 
         internal static double? GetLargestConnectedPipeDiameter(
             IEnumerable<Element> neighbors,
-            Dictionary<ElementId, bool> isPipeCache,
             Dictionary<ElementId, double?> diameterCache)
         {
             double? largest = null;
             foreach (Element neighbor in neighbors)
             {
-                if (!IsPipe(neighbor, isPipeCache))
+                if (!Elements.IsPipe(neighbor))
                     continue;
 
                 double? diameter = GetPipeDiameterFeet(neighbor, diameterCache);
@@ -789,24 +733,6 @@ namespace ParallelSystemPlugin.Commands
             string lower = fam.ToLowerInvariant();
             famLowerCache[e.Id] = lower;
             return lower;
-        }
-
-        internal static bool IsPipe(Element e, Dictionary<ElementId, bool> cache)
-        {
-            if (e == null) return false;
-            bool found;
-            if (cache.TryGetValue(e.Id, out found)) return found;
-
-            bool ok = false;
-            try
-            {
-                Category cat = e.Category;
-                ok = (cat != null && cat.Id != null && RevitApiCompatibility.GetElementIdValue(cat.Id) == (long)(int)BuiltInCategory.OST_PipeCurves);
-            }
-            catch { ok = false; }
-
-            cache[e.Id] = ok;
-            return ok;
         }
 
         private static bool IsInsulation(Element e)

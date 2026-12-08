@@ -13,7 +13,7 @@ namespace ParallelSystemsPlugin.Helpers
 {
     public static class Config
     {
-        private const int CurrentEndPrepDefaultsVersion = 3;
+        private const int CurrentEndPrepDefaultsVersion = 4;
         private const string FerruleKeyword = "ferrule";
         private const string FerruleCode = "BE";
 
@@ -110,9 +110,19 @@ namespace ParallelSystemsPlugin.Helpers
             if (config.EndPrepDefaultsVersion < 1)
                 ApplyFerruleDefaults(config);
 
-            // Previous versions could save rows that targeted fittings without assigning a code.
-            config.PipeEndPreps.RemoveAll(rule =>
-                string.IsNullOrWhiteSpace(rule?.NameContains) || string.IsNullOrWhiteSpace(rule.Value));
+            if (config.EndPrepDefaultsVersion < 3)
+            {
+                // Previous versions could save rows that targeted fittings without assigning a code.
+                config.PipeEndPreps.RemoveAll(rule =>
+                    string.IsNullOrWhiteSpace(rule?.NameContains) || string.IsNullOrWhiteSpace(rule.Value));
+            }
+
+            foreach (var rules in new[] { config.PipeEndPreps, config.FittingsEndPreps })
+            {
+                rules.RemoveAll(rule => string.Equals(rule?.NameContains?.Trim(), "TUBE", StringComparison.OrdinalIgnoreCase) &&
+                    string.Equals(rule.Value?.Trim(), "SC", StringComparison.OrdinalIgnoreCase));
+            }
+
             config.EndPrepDefaultsVersion = CurrentEndPrepDefaultsVersion;
         }
 
@@ -217,7 +227,6 @@ namespace ParallelSystemsPlugin.Helpers
                 // Fittings End Prep
                 defaultConfig.FittingsEndPreps = new List<EndPrep>
                 {
-                    new EndPrep { NameContains = "TUBE",     Value = "SC" },
                     new EndPrep { NameContains = "branch",   Value = "SC" },
                     new EndPrep { NameContains = "nipple",   Value = "THR" },
                     new EndPrep { NameContains = FerruleKeyword, Value = FerruleCode }
