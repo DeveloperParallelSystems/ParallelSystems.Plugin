@@ -101,22 +101,22 @@ The ParallelSystems ribbon is created when Revit starts. Protected commands beco
 
 **Map Pipe End Prep**
 
-- Processes pipe elements visible in the active view.
-- Reads the connected elements at both pipe ends.
+- Processes pipes and branch fittings in the active view. The command includes pipe fittings whose family or type name contains `branch`.
+- Reads the connected elements at each end. A connected Revit Pipe gets `SC` based on its element type. Other connections use the same mapping table for pipes and branch fittings. The default `ferrule` rule maps ferrules to `BE`.
 - Writes whichever End 1, End 2, and Pipe End Prep parameters are configured. Each output is optional and works independently; blank fields are ignored.
 - Uses the configured mapping table, ignored-component rules, and unconnected value.
-- Before changing any pipe, checks that every configured output is a writable Text instance parameter on all visible pipes.
-- If a configured parameter is missing, you can confirm creation of a Text instance parameter bound to Pipes. If a compatible project parameter already exists without a Pipes binding, the command can add Pipes to that binding.
-- Cancels without changing pipe values when a configured parameter is only partially available, non-Text, read-only, or type-bound. Newly created or updated bindings are checked again before mapping continues.
+- Checks that the configured End 1, End 2, and End Prep outputs are writable Text instance parameters on the applicable targets. If a parameter is missing, you can confirm creation or extension of its binding to Pipes or Pipe Fittings. The command rechecks updated bindings before writing.
+- Writes the largest resolved connected pipe diameter to the configured Branch Header ND parameter on each matching branch. Leave the destination blank to skip it.
 
 **Clear Pipe End Prep**
 
-- Clears only the configured pipe End 1, End 2, and Pipe End Prep values from visible pipes in the active view. Blank mappings are ignored; if all three mappings are blank, the command reports that there is nothing to clear.
+- Clears the configured End 1, End 2, and End Prep values from pipes and matching branch fittings in the active view. It also clears the configured Branch Header ND on matching branches after confirmation.
 
 **Map Fittings End Prep**
 
+- This legacy split button is hidden by default. To show it and the Fittings End Prep settings tab, enable it under Configurations > Experimental and save.
 - Processes fitting families allowed by Configurations > Fittings End Prep.
-- Uses connector and connected-element evidence to populate the configured fitting parameters.
+- Uses the same type-based `SC` code for connected Revit Pipes. Other connected elements use the fittings rules.
 - Applies the allowed-family list, ignored-component list, end-prep mapping table, and unconnected value.
 
 **Clear Fittings End Prep**
@@ -246,16 +246,19 @@ When the required information cannot be resolved, the command reports the affect
 
 **Configurations**
 
-The Configurations window contains six active tabs.
-
 **Pipe End Prep**
 
 - Map Parameters: End 1, End 2, Pipe End Prep, unconnected value, and Enable Mapping.
 - End 1, End 2, and Pipe End Prep are independent optional mappings. Leading and trailing spaces are removed when the configuration is saved.
 - Ignore Components: name-contains rules.
-- Pipe End Prep: name-contains to end-prep value mapping.
+- Pipe and Branch End Prep Rules: Name Contains assigns an end-prep code to matching connected components. Every rule applies when mapping either a pipe or a branch fitting.
+- Branch Header ND: the destination parameter for the largest resolved connected pipe diameter.
 
-**Fittings End Prep**
+**Experimental**
+
+- Enable 'Map Fittings End Prep' (Obselete): reveals the legacy Fittings End Prep tab and shows the legacy ribbon split button when you save.
+
+**Fittings End Prep (when enabled)**
 
 - Map Parameters for the supported fitting outputs, including the configured Header ND field used by fitting logic.
 - Ignore Components.

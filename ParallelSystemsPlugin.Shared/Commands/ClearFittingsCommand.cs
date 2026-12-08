@@ -28,6 +28,12 @@ namespace ParallelSystemPlugin.Commands
             }
 
             UIApplication uiapp = data.Application;
+            if (!AppConfig.CurrentConfig.EnableLegacyFittingsEndPrep)
+            {
+                AppDialog.Info(uiapp, "Fittings End Prep", "Enable Map Fittings End Prep under Configurations > Experimental to use this command.");
+                return Result.Cancelled;
+            }
+
             UIDocument uidoc = uiapp.ActiveUIDocument;
             Document doc = uidoc.Document;
             View activeView = uidoc.ActiveView;

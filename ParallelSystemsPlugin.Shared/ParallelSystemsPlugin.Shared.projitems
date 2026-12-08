@@ -109,7 +109,6 @@
     <Compile Include="$(MSBuildThisFileDirectory)Fabrication\FabricationStepService.Performance.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)Helpers\AssemblyCSVHelpers.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)Helpers\BackgroundPublishRunner.cs" />
-    <Compile Include="$(MSBuildThisFileDirectory)Helpers\Documents.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)Helpers\Elements.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)Helpers\ExcelReportExporter.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)Helpers\PdfLayoutHelpers.cs" />

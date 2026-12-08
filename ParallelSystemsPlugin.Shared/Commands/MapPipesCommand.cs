@@ -52,21 +52,21 @@ namespace ParallelSystemPlugin.Commands
             Document doc = uidoc.Document;
             View activeView = uidoc.ActiveView;
 
-            var pipes = new FilteredElementCollector(doc, activeView.Id)
-                .OfCategory(BuiltInCategory.OST_PipeCurves)
-                .WhereElementIsNotElementType()
-                .ToElements();
+            var config = AppConfig.CurrentConfig;
+            var pipeConfig = config.PipeMapParameters ?? new MapParameters();
+            var pipes = CollectPipes(doc, activeView.Id);
+            var branches = CollectBranches(doc, activeView.Id);
 
-            if (pipes.Count == 0)
+            if (pipes.Count == 0 && branches.Count == 0)
             {
-                AppDialog.Info(uiapp,"Pipe End Prep", "No pipes found in the active view.");
+                AppDialog.Info(uiapp, "Pipe End Prep", "No pipes or matching branch fittings found in the active view.");
                 return Result.Succeeded;
             }
-            var pipeConfig = AppConfig.CurrentConfig.PipeMapParameters ?? new MapParameters();
 
             string end1 = (pipeConfig.End1 ?? string.Empty).Trim();
             string end2 = (pipeConfig.End2 ?? string.Empty).Trim();
             string endPrep = (pipeConfig.EndPrep ?? string.Empty).Trim();
+            string headerND = (pipeConfig.HeaderND ?? string.Empty).Trim();
 
             // End 1, End 2, and End Prep are independent output mappings.
             // Blank configuration fields are intentionally ignored.
@@ -75,22 +75,20 @@ namespace ParallelSystemPlugin.Commands
             AddConfiguredParameter(configuredParameters, "End 2", end2);
             AddConfiguredParameter(configuredParameters, "End Prep", endPrep);
 
-            if (configuredParameters.Count == 0)
-            {
-                // Nothing was mapped in Configuration. This is a valid no-op.
+            bool writeHeader = branches.Count > 0 && headerND.Length > 0;
+            if (configuredParameters.Count == 0 && !writeHeader)
                 return Result.Succeeded;
+
+            if (writeHeader && configuredParameters.Any(p => string.Equals(p.Name, headerND, StringComparison.OrdinalIgnoreCase)))
+            {
+                AppDialog.Info(uiapp, "Pipe End Prep", "Branch Header ND needs a different parameter name from End 1, End 2, and End Prep.");
+                return Result.Cancelled;
             }
 
-            // Blank configuration fields are ignored. Every non-blank mapping is intentional.
-            // If an intentional mapping does not exist on Pipes, give the user a safe choice:
-            // create/bind it as a writable Text instance parameter, or cancel and fix Configuration.
-            var preflight = AnalyzeConfiguredParameters(doc, pipes, configuredParameters);
+            var preflight = AnalyzeConfiguredParameters(doc, pipes, branches, configuredParameters);
 
             var blockingProblems = preflight
-                .Where(x => x.State == MappingParameterState.Partial
-                         || x.State == MappingParameterState.NonText
-                         || x.State == MappingParameterState.ReadOnly
-                         || x.State == MappingParameterState.TypeBound)
+                .Where(x => x.State != MappingParameterState.Usable && !CanAddBinding(x))
                 .ToList();
 
             if (blockingProblems.Count > 0)
@@ -110,31 +108,21 @@ namespace ParallelSystemPlugin.Commands
                 return Result.Cancelled;
             }
 
-            var missingParameters = preflight
-                .Where(x => x.State == MappingParameterState.Missing
-                         || x.State == MappingParameterState.NeedsPipeBinding)
-                .ToList();
+            var missingParameters = preflight.Where(CanAddBinding).ToList();
 
             if (missingParameters.Count > 0)
             {
                 string missingList = string.Join(
                     "\n",
-                    missingParameters.Select(x =>
-                        x.State == MappingParameterState.NeedsPipeBinding
-                            ? $"• \"{x.Name}\" ({x.Label}) exists in the project but is not assigned to Pipes."
-                            : $"• \"{x.Name}\" ({x.Label}) cannot be found on Pipes."));
+                    missingParameters.Select(FormatPreflightProblem));
 
                 int choice = AppDialog.Choose(
                     uiapp,
                     "Pipe End Prep",
                     "Missing mapped parameter" + (missingParameters.Count == 1 ? string.Empty : "s"),
-                    "You are trying to map configured parameter" +
-                    (missingParameters.Count == 1 ? " that is" : "s that are") +
-                    " not available on Pipes.\n\n" +
+                    "The following Text instance mappings need project parameter bindings.\n\n" +
                     missingList +
-                    "\n\nYou can create/assign the missing Text instance parameter" +
-                    (missingParameters.Count == 1 ? string.Empty : "s") +
-                    " to the Pipes category and continue, or cancel and adjust Configuration.",
+                    "\n\nCreate or extend the bindings to the listed categories and continue, or cancel and adjust Configurations.",
                     new[]
                     {
                         "Create / assign missing parameter" +
@@ -146,17 +134,7 @@ namespace ParallelSystemPlugin.Commands
                 if (choice != 0)
                     return Result.Cancelled;
 
-                List<string> created;
-                List<string> rebound;
-                string createError;
-
-                if (!TryEnsureMissingPipeMappingParameters(
-                        uiapp,
-                        doc,
-                        missingParameters,
-                        out created,
-                        out rebound,
-                        out createError))
+                if (!TryEnsureMissingMappingParameters(uiapp, doc, missingParameters, out string createError))
                 {
                     AppDialog.ShowDetailed(
                         uiapp,
@@ -169,16 +147,10 @@ namespace ParallelSystemPlugin.Commands
                     return Result.Failed;
                 }
 
-                // Recollect the pipes after the binding transaction so the newly-added
-                // project parameters are resolved from fresh Revit element wrappers.
-                pipes = new FilteredElementCollector(doc, activeView.Id)
-                    .OfCategory(BuiltInCategory.OST_PipeCurves)
-                    .WhereElementIsNotElementType()
-                    .ToElements();
-
-                // Never trust the create/bind step blindly. Re-run the exact same preflight
-                // before mapping so a failed or incompatible binding cannot cause a partial update.
-                preflight = AnalyzeConfiguredParameters(doc, pipes, configuredParameters);
+                // Recollect both categories so preflight checks the new bindings on fresh elements.
+                pipes = CollectPipes(doc, activeView.Id);
+                branches = CollectBranches(doc, activeView.Id);
+                preflight = AnalyzeConfiguredParameters(doc, pipes, branches, configuredParameters);
                 var remainingProblems = preflight
                     .Where(x => x.State != MappingParameterState.Usable)
                     .ToList();
@@ -197,9 +169,20 @@ namespace ParallelSystemPlugin.Commands
                 }
             }
 
-            int updated = 0;
+            var targets = pipes.Select(pipe => (Element: pipe, IsBranch: false))
+                .Concat(branches.Select(branch => (Element: branch, IsBranch: true)))
+                .ToList();
+            if (configuredParameters.Count == 0)
+                targets.RemoveAll(target => !target.IsBranch);
+
+            int processed = 0;
+            int headerIssues = 0;
             var nameCache = new Dictionary<ElementId, string>();
             var cmCache = new Dictionary<ElementId, ConnectorManager>();
+            var diameterCache = new Dictionary<ElementId, double?>();
+            string unconnected = pipeConfig.EnableMapping && !string.IsNullOrWhiteSpace(pipeConfig.Unconnected)
+                ? pipeConfig.Unconnected
+                : "Unconnected";
 
             var win = new ProgressWindow();
             try
@@ -208,7 +191,7 @@ namespace ParallelSystemPlugin.Commands
                 new WindowInteropHelper(win).Owner = hwnd;
 
                 win.WindowStartupLocation = WindowStartupLocation.CenterOwner;
-                win.Initialize(pipes.Count, "Mapping Pipe End Prep…", "Procesing…");
+                win.Initialize(targets.Count, "Mapping Pipe End Prep…", "Processing pipes and branch fittings…");
                 win.Show();
 
                 win.Dispatcher.Invoke(() => { }, System.Windows.Threading.DispatcherPriority.Render);
@@ -219,74 +202,54 @@ namespace ParallelSystemPlugin.Commands
                 {
                     tx.Start();
 
-                    int index = 0;
-                    foreach (var pipe in pipes)
+                    foreach (var target in targets)
                     {
-                        if (win.IsCanceled) break;
+                        if (win.IsCanceled)
+                            break;
 
-                        // Only look up outputs that are actually configured.
-                        // End Prep must continue to work even when End 1 and/or End 2 are blank.
-                        var c1Param = GetConfiguredTextParameter(pipe, end1);
-                        var c2Param = GetConfiguredTextParameter(pipe, end2);
-                        var pepParam = GetConfiguredTextParameter(pipe, endPrep);
+                        List<Element> neighbors = null;
+                        var ordered = target.IsBranch
+                            ? MapBranch(doc, target.Element, pipeConfig, unconnected, nameCache, cmCache, out neighbors)
+                            : MapPipe(doc, target.Element, nameCache, cmCache);
 
-                        // A pipe can legitimately omit one optional output. Process whichever
-                        // configured/usable outputs exist instead of making them interdependent.
-                        if (c1Param == null && c2Param == null && pepParam == null)
+                        WriteTextMapping(target.Element, end1, ordered.c1Out ?? unconnected);
+                        WriteTextMapping(target.Element, end2, ordered.c2Out ?? unconnected);
+                        WriteTextMapping(target.Element, endPrep, ordered.prepOut ?? string.Empty);
+
+                        if (target.IsBranch && writeHeader)
                         {
-                            index++;
-                            if ((index & 31) == 0) win.Update(index);
-                            continue;
+                            Parameter destination = target.Element.LookupParameter(headerND);
+                            double? diameter = MapFittingsCommand.GetLargestConnectedPipeDiameter(neighbors, diameterCache);
+                            if (destination == null || destination.IsReadOnly ||
+                                (destination.StorageType != StorageType.Double &&
+                                 destination.StorageType != StorageType.Integer &&
+                                 destination.StorageType != StorageType.String) ||
+                                (diameter.HasValue && !MapFittingsCommand.TrySetHeaderND(destination, diameter.Value)))
+                            {
+                                headerIssues++;
+                            }
                         }
 
-                        var pair = GetConnectedNames(doc, pipe, nameCache, cmCache);
-                        var ordered = AlphabeticalReorder(pair.c1Name, pair.c2Name, pair.c1Element, pair.c2Element);
-
-                        string defaultUnconnectedValue = "Unconnected";
-                        string strUnconnected = pipeConfig.EnableMapping ? pipeConfig.Unconnected : defaultUnconnectedValue;
-
-                        if (string.IsNullOrWhiteSpace(strUnconnected))
-                            strUnconnected = defaultUnconnectedValue;
-
-                        bool pipeUpdated = false;
-
-                        if (c1Param != null && !c1Param.IsReadOnly)
-                        {
-                            c1Param.Set(ordered.c1Out ?? strUnconnected);
-                            pipeUpdated = true;
-                        }
-
-                        if (c2Param != null && !c2Param.IsReadOnly)
-                        {
-                            c2Param.Set(ordered.c2Out ?? strUnconnected);
-                            pipeUpdated = true;
-                        }
-
-                        if (pepParam != null && !pepParam.IsReadOnly)
-                        {
-                            pepParam.Set(ordered.prepOut ?? string.Empty);
-                            pipeUpdated = true;
-                        }
-
-                        if (pipeUpdated)
-                            updated++;
-                        index++;
-                        win.UpdateSmart(index, pipes.Count, $"Mapping… {index} / {pipes.Count}");
+                        processed++;
+                        win.UpdateSmart(processed, targets.Count, $"Mapping… {processed} / {targets.Count}");
                     }
 
-                    tx.Commit();
-                    win.UpdateSmart(pipes.Count, pipes.Count, "Finalizing…", force: true);
+                    if (win.IsCanceled)
+                    {
+                        tx.RollBack();
+                        win.Canceled("Mapping Cancelled", processed, "Mapping pipe end prep has been cancelled");
+                        return Result.Cancelled;
+                    }
+
+                    if (tx.Commit() != TransactionStatus.Committed)
+                        throw new InvalidOperationException("Revit could not commit the end-prep mapping.");
                 }
 
-                if (win.IsCanceled)
-                {
-                    // optional: call tx.RollBack() instead of Commit above if you want all-or-nothing
-                    win.Canceled("Mapping Cancelled", updated, "Mapping pipe end prep has been cancelled");
-                    return Result.Cancelled;
-                }
+                string status = $"Processed {processed} pipes and branch fittings.";
+                if (headerIssues > 0)
+                    status += $" Could not write \"{headerND}\" on {headerIssues} branch fitting(s).";
 
-              
-                win.Done($"Successfully updated {updated} pipe end prep", pipes.Count, "Mapping Pipe End Prep Completed");
+                win.Done(status, targets.Count, "Mapping Pipe End Prep Completed");
                 return Result.Succeeded;
             }
             catch (Exception ex)
@@ -298,6 +261,60 @@ namespace ParallelSystemPlugin.Commands
             // no finally auto-close; user will click "Complete" or "Close" on the window
         }
 
+        internal static IList<Element> CollectPipes(Document doc, ElementId viewId)
+        {
+            return new FilteredElementCollector(doc, viewId)
+                .OfCategory(BuiltInCategory.OST_PipeCurves)
+                .WhereElementIsNotElementType()
+                .ToElements();
+        }
+
+        internal static IList<Element> CollectBranches(Document doc, ElementId viewId)
+        {
+            return new FilteredElementCollector(doc, viewId)
+                .OfCategory(BuiltInCategory.OST_PipeFitting)
+                .WhereElementIsNotElementType()
+                .Where(element => element is FamilyInstance instance &&
+                    $"{instance.Symbol?.Family?.Name} {instance.Name}"
+                        .IndexOf("branch", StringComparison.OrdinalIgnoreCase) >= 0)
+                .ToList();
+        }
+
+        private static (string c1Out, string c2Out, string prepOut) MapPipe(
+            Document doc, Element pipe, Dictionary<ElementId, string> nameCache,
+            Dictionary<ElementId, ConnectorManager> cmCache)
+        {
+            var pair = GetConnectedNames(doc, pipe, nameCache, cmCache);
+            return AlphabeticalReorder(pair.c1Name, pair.c2Name, pair.c1Element, pair.c2Element);
+        }
+
+        private static (string c1Out, string c2Out, string prepOut) MapBranch(
+            Document doc, Element branch, MapParameters config, string unconnected,
+            Dictionary<ElementId, string> nameCache, Dictionary<ElementId, ConnectorManager> cmCache,
+            out List<Element> neighbors)
+        {
+            neighbors = MapFittingsCommand.GetConnectedMainEnds(branch, cmCache, owner => IsIgnoredConnection(owner, nameCache));
+            Element first = neighbors.Count > 0 ? neighbors[0] : null;
+            Element second = neighbors.Count > 1 ? neighbors[1] : null;
+            string name1 = first == null ? unconnected : Elements.GetBestName(doc, first, nameCache);
+            string name2 = second == null ? unconnected : Elements.GetBestName(doc, second, nameCache);
+            string prep1 = first == null ? null : MapToEndPrep(name1, first);
+            string prep2 = second == null ? null : MapToEndPrep(name2, second);
+
+            string pipeCode = Elements.IsPipe(first) || Elements.IsPipe(second)
+                ? Elements.Pipes.ConnectedPipeEndPrep
+                : string.Empty;
+
+            MapFittingsCommand.OrderEnds(pipeCode, ref name1, ref name2, ref prep1, ref prep2);
+            if (config.EnableMapping)
+            {
+                prep1 = string.IsNullOrEmpty(prep1) ? config.Unconnected : prep1;
+                prep2 = string.IsNullOrEmpty(prep2) ? config.Unconnected : prep2;
+            }
+
+            return (name1, name2, string.Join("-", new[] { prep1, prep2 }.Where(code => !string.IsNullOrEmpty(code))));
+        }
+
         private static void AddConfiguredParameter(
             IList<(string Label, string Name)> parameters,
             string label,
@@ -307,16 +324,17 @@ namespace ParallelSystemPlugin.Commands
                 parameters.Add((label, name.Trim()));
         }
 
-        private static Parameter GetConfiguredTextParameter(Element element, string parameterName)
+        private static void WriteTextMapping(Element element, string parameterName, string value)
         {
-            if (element == null || string.IsNullOrWhiteSpace(parameterName))
-                return null;
+            if (string.IsNullOrEmpty(parameterName))
+                return;
 
-            var parameter = element.LookupParameter(parameterName.Trim());
-            if (parameter == null || parameter.StorageType != StorageType.String)
-                return null;
+            var parameter = element.LookupParameter(parameterName);
+            if (parameter == null || parameter.IsReadOnly || parameter.StorageType != StorageType.String)
+                throw new InvalidOperationException($"The mapping for \"{parameterName}\" on element {element.Id} is unavailable or unwritable.");
 
-            return parameter;
+            if (!string.Equals(parameter.AsString() ?? string.Empty, value, StringComparison.Ordinal) && !parameter.Set(value))
+                throw new InvalidOperationException($"Revit could not write \"{parameterName}\" on element {element.Id}.");
         }
 
 
@@ -324,7 +342,7 @@ namespace ParallelSystemPlugin.Commands
         {
             Usable,
             Missing,
-            NeedsPipeBinding,
+            NeedsCategoryBinding,
             TypeBound,
             Partial,
             NonText,
@@ -335,6 +353,7 @@ namespace ParallelSystemPlugin.Commands
         {
             public string Label { get; set; }
             public string Name { get; set; }
+            public BuiltInCategory Category { get; set; }
             public MappingParameterState State { get; set; }
             public string Detail { get; set; }
         }
@@ -342,13 +361,27 @@ namespace ParallelSystemPlugin.Commands
         private static List<MappingParameterCheck> AnalyzeConfiguredParameters(
             Document doc,
             IList<Element> pipes,
+            IList<Element> branches,
+            IList<(string Label, string Name)> configuredParameters)
+        {
+            return AnalyzeCategoryParameters(doc, pipes, BuiltInCategory.OST_PipeCurves, configuredParameters)
+                .Concat(AnalyzeCategoryParameters(doc, branches, BuiltInCategory.OST_PipeFitting, configuredParameters))
+                .ToList();
+        }
+
+        private static List<MappingParameterCheck> AnalyzeCategoryParameters(
+            Document doc,
+            IList<Element> targets,
+            BuiltInCategory category,
             IList<(string Label, string Name)> configuredParameters)
         {
             var results = new List<MappingParameterCheck>();
+            if (targets.Count == 0)
+                return results;
 
             foreach (var configured in configuredParameters)
             {
-                var matchingParameters = pipes
+                var matchingParameters = targets
                     .Select(p => p.LookupParameter(configured.Name))
                     .ToList();
 
@@ -371,6 +404,7 @@ namespace ParallelSystemPlugin.Commands
                             {
                                 Label = configured.Label,
                                 Name = configured.Name,
+                                Category = category,
                                 State = MappingParameterState.NonText,
                                 Detail = "A project parameter with this name already exists, but it is not a Text parameter."
                             });
@@ -383,6 +417,7 @@ namespace ParallelSystemPlugin.Commands
                             {
                                 Label = configured.Label,
                                 Name = configured.Name,
+                                Category = category,
                                 State = MappingParameterState.TypeBound,
                                 Detail = "A project parameter with this name already exists as a Type parameter. Pipe mapping requires an Instance parameter."
                             });
@@ -393,8 +428,9 @@ namespace ParallelSystemPlugin.Commands
                         {
                             Label = configured.Label,
                             Name = configured.Name,
-                            State = MappingParameterState.NeedsPipeBinding,
-                            Detail = "The Text instance parameter exists in the project, but the Pipes category is not included in its binding."
+                            Category = category,
+                            State = MappingParameterState.NeedsCategoryBinding,
+                            Detail = "The Text instance project parameter is unavailable on the target elements."
                         });
                         continue;
                     }
@@ -403,20 +439,22 @@ namespace ParallelSystemPlugin.Commands
                     {
                         Label = configured.Label,
                         Name = configured.Name,
+                        Category = category,
                         State = MappingParameterState.Missing,
-                        Detail = "The parameter does not exist on Pipes or in the project parameter bindings."
+                        Detail = "The parameter is unavailable and no project binding exists."
                     });
                     continue;
                 }
 
-                if (foundCount != pipes.Count)
+                if (foundCount != targets.Count)
                 {
                     results.Add(new MappingParameterCheck
                     {
                         Label = configured.Label,
                         Name = configured.Name,
+                        Category = category,
                         State = MappingParameterState.Partial,
-                        Detail = $"The parameter exists on only {foundCount} of {pipes.Count} pipes in the active view. Automatic creation is blocked to avoid duplicate same-name parameters."
+                        Detail = $"The parameter exists on only {foundCount} of {targets.Count} targets in the active view. Automatic creation is blocked to avoid duplicate same-name parameters."
                     });
                     continue;
                 }
@@ -427,6 +465,7 @@ namespace ParallelSystemPlugin.Commands
                     {
                         Label = configured.Label,
                         Name = configured.Name,
+                        Category = category,
                         State = MappingParameterState.NonText,
                         Detail = "The parameter exists, but it is not a Text parameter."
                     });
@@ -439,8 +478,9 @@ namespace ParallelSystemPlugin.Commands
                     {
                         Label = configured.Label,
                         Name = configured.Name,
+                        Category = category,
                         State = MappingParameterState.ReadOnly,
-                        Detail = "The parameter exists, but it is read-only on at least one pipe."
+                        Detail = "The parameter is read-only on at least one target."
                     });
                     continue;
                 }
@@ -449,8 +489,9 @@ namespace ParallelSystemPlugin.Commands
                 {
                     Label = configured.Label,
                     Name = configured.Name,
+                    Category = category,
                     State = MappingParameterState.Usable,
-                    Detail = "Writable Text parameter found on all pipes in the active view."
+                    Detail = "Writable Text parameter found on all targets."
                 });
             }
 
@@ -459,19 +500,25 @@ namespace ParallelSystemPlugin.Commands
 
         private static string FormatPreflightProblem(MappingParameterCheck item)
         {
-            return $"• \"{item.Name}\" ({item.Label}): {item.Detail}";
+            return $"• {GetCategoryLabel(item.Category)}: \"{item.Name}\" ({item.Label}). {item.Detail}";
         }
 
-        private static bool TryEnsureMissingPipeMappingParameters(
+        private static string GetCategoryLabel(BuiltInCategory category)
+        {
+            return category == BuiltInCategory.OST_PipeCurves ? "Pipes" : "Pipe Fittings";
+        }
+
+        private static bool CanAddBinding(MappingParameterCheck check)
+        {
+            return check.State == MappingParameterState.Missing || check.State == MappingParameterState.NeedsCategoryBinding;
+        }
+
+        private static bool TryEnsureMissingMappingParameters(
             UIApplication uiapp,
             Document doc,
             IList<MappingParameterCheck> missingParameters,
-            out List<string> created,
-            out List<string> rebound,
             out string error)
         {
-            created = new List<string>();
-            rebound = new List<string>();
             error = string.Empty;
 
             if (uiapp == null || doc == null)
@@ -481,22 +528,13 @@ namespace ParallelSystemPlugin.Commands
             }
 
             var requested = missingParameters
-                .Where(x => x != null && !string.IsNullOrWhiteSpace(x.Name))
                 .GroupBy(x => x.Name.Trim(), StringComparer.OrdinalIgnoreCase)
-                .Select(g => g.First())
                 .ToList();
 
             if (requested.Count == 0)
                 return true;
 
             var revitApp = uiapp.Application;
-            Category pipeCategory = doc.Settings.Categories.get_Item(BuiltInCategory.OST_PipeCurves);
-
-            if (pipeCategory == null || !pipeCategory.AllowsBoundParameters)
-            {
-                error = "The Revit Pipes category does not allow bound project parameters in this document.";
-                return false;
-            }
 
             string previousSharedParameterFile = revitApp.SharedParametersFilename;
             string tempSharedParameterFile = null;
@@ -510,9 +548,21 @@ namespace ParallelSystemPlugin.Commands
                     DefinitionFile temporaryDefinitionFile = null;
                     DefinitionGroup temporaryGroup = null;
 
-                    foreach (var item in requested)
+                    foreach (var group in requested)
                     {
-                        string parameterName = item.Name.Trim();
+                        string parameterName = group.Key;
+                        var requestedCategories = new List<Category>();
+                        foreach (var categoryId in group.Select(check => check.Category).Distinct())
+                        {
+                            var category = doc.Settings.Categories.get_Item(categoryId);
+                            if (category == null || !category.AllowsBoundParameters)
+                                throw new InvalidOperationException(
+                                    $"The {GetCategoryLabel(categoryId)} category does not allow bound project parameters in this document.");
+
+                            requestedCategories.Add(category);
+                        }
+
+                        CategorySet categories = revitApp.Create.NewCategorySet();
 
                         Definition existingDefinition;
                         Binding existingBinding;
@@ -533,32 +583,19 @@ namespace ParallelSystemPlugin.Commands
                                     $"\"{parameterName}\" already exists as a Type parameter. " +
                                     "Pipe mapping requires a Text instance parameter, so the plugin will not create a duplicate parameter with the same name.");
 
-                            if (!BindingContainsCategory(instanceBinding, pipeCategory))
-                            {
-                                CategorySet categories = revitApp.Create.NewCategorySet();
+                            CollectExistingCategories(doc, existingDefinition, instanceBinding, categories);
+                            var additionalCategories = requestedCategories
+                                .Where(category => !CategorySetContains(categories, category))
+                                .ToList();
+                            if (additionalCategories.Count == 0)
+                                continue;
 
-                                foreach (Category category in instanceBinding.Categories)
-                                {
-                                    if (category != null && !CategorySetContains(categories, category))
-                                        categories.Insert(category);
-                                }
+                            foreach (Category category in additionalCategories)
+                                categories.Insert(category);
 
-                                if (!CategorySetContains(categories, pipeCategory))
-                                    categories.Insert(pipeCategory);
-
-                                InstanceBinding newBinding = revitApp.Create.NewInstanceBinding(categories);
-
-                                if (!ReInsertParameterBinding(
-                                        doc,
-                                        existingDefinition,
-                                        newBinding))
-                                {
-                                    throw new InvalidOperationException(
-                                        $"Revit could not add the Pipes category to the existing parameter \"{parameterName}\".");
-                                }
-
-                                rebound.Add(parameterName);
-                            }
+                            var newBinding = revitApp.Create.NewInstanceBinding(categories);
+                            if (!ReInsertParameterBinding(doc, existingDefinition, newBinding))
+                                throw new InvalidOperationException($"Revit could not extend the binding for \"{parameterName}\".");
 
                             continue;
                         }
@@ -581,20 +618,17 @@ namespace ParallelSystemPlugin.Commands
                             temporaryGroup,
                             parameterName);
 
-                        CategorySet pipeCategories = revitApp.Create.NewCategorySet();
-                        pipeCategories.Insert(pipeCategory);
-                        InstanceBinding pipeBinding = revitApp.Create.NewInstanceBinding(pipeCategories);
+                        foreach (Category category in requestedCategories)
+                            categories.Insert(category);
+                        InstanceBinding binding = revitApp.Create.NewInstanceBinding(categories);
 
-                        if (!InsertParameterBinding(doc, definition, pipeBinding))
-                        {
+                        if (!InsertParameterBinding(doc, definition, binding))
                             throw new InvalidOperationException(
-                                $"Revit could not create the Text instance parameter \"{parameterName}\" for Pipes.");
-                        }
-
-                        created.Add(parameterName);
+                                $"Revit could not create the Text instance parameter \"{parameterName}\".");
                     }
 
-                    tx.Commit();
+                    if (tx.Commit() != TransactionStatus.Committed)
+                        throw new InvalidOperationException("Revit could not commit the end-prep parameter bindings.");
                 }
 
                 return true;
@@ -664,18 +698,34 @@ namespace ParallelSystemPlugin.Commands
             return false;
         }
 
-        private static bool BindingContainsCategory(InstanceBinding binding, Category category)
+        private static void CollectExistingCategories(
+            Document doc, Definition definition, InstanceBinding binding, CategorySet categories)
         {
-            if (binding == null || category == null)
-                return false;
-
             foreach (Category current in binding.Categories)
             {
-                if (current != null && SameCategory(current, category))
-                    return true;
+                if (current != null && !CategorySetContains(categories, current))
+                    categories.Insert(current);
             }
 
-            return false;
+            // BindingMap can expose one entry per category for the same project definition.
+            if (!(definition is InternalDefinition internalDefinition))
+                return;
+
+            var iterator = doc.ParameterBindings.ForwardIterator();
+            iterator.Reset();
+            while (iterator.MoveNext())
+            {
+                if (!(iterator.Key is InternalDefinition candidate) ||
+                    !candidate.Id.Equals(internalDefinition.Id) ||
+                    !(iterator.Current is InstanceBinding candidateBinding))
+                    continue;
+
+                foreach (Category current in candidateBinding.Categories)
+                {
+                    if (current != null && !CategorySetContains(categories, current))
+                        categories.Insert(current);
+                }
+            }
         }
 
         private static bool CategorySetContains(CategorySet categories, Category category)
@@ -891,15 +941,8 @@ namespace ParallelSystemPlugin.Commands
 
 
             
-            if (!(Elements.Pipes.IsIgnoreComponents(elem, nameCache)
-                || Elements.Pipes.IsIgnoreComponentsByCat(elem) 
-                || Elements.Pipes.IsIgnoreComponentsByFamName(elem)
-                ))
-
+            if (Elements.IsPipe(elem) || !IsIgnoredConnection(elem, nameCache))
                 return elem;
-
-            //if (!(IsWeld(elem, nameCache) || IsInsulation(elem) || IsNonConnector(elem)))
-            //    return elem;
 
             var cm = GetConnectorManager(elem, cmCache);
             if (cm == null) return null;
@@ -1023,108 +1066,40 @@ namespace ParallelSystemPlugin.Commands
             return false;
         }
 
-        private static string MapToEndPrep(string name)
+        private static bool IsIgnoredConnection(Element element, Dictionary<ElementId, string> nameCache)
         {
+            return Elements.Pipes.IsIgnoreComponents(element, nameCache)
+                || Elements.Pipes.IsIgnoreComponentsByCat(element)
+                || Elements.Pipes.IsIgnoreComponentsByFamName(element);
+        }
+
+        private static string MapToEndPrep(string name, Element connectedElement)
+        {
+            if (Elements.IsPipe(connectedElement))
+                return Elements.Pipes.ConnectedPipeEndPrep;
+
             if (string.IsNullOrWhiteSpace(name) || name == "Unconnected")
                 return null;
 
-            string lower = name.ToLowerInvariant();
+            string code = Elements.Pipes.GetElementValue(name);
+            if (!string.IsNullOrEmpty(code))
+                return code;
 
-            return Elements.Pipes.GetElementValue(lower);
-
-            //if (_reStubEnd.IsMatch(lower) || _reEnd.IsMatch(lower))
-            //    return "BE";
-
-            //if (lower.Contains("elbow") || lower.Contains("tee") || lower.Contains("cross") ||
-            //    lower.Contains("reducer") || lower.Contains("lateral") || lower.Contains("wye"))
-            //    return "BE";
-
-            //if (lower.Contains("flange"))
-            //    return "PE";
-
-            //if (RG_LIST.Any(k => lower.Contains(k)))
-            //    return "RG";
-
-            //if (SC_LIST.Any(k => lower.Contains(k)))
-            //    return "SC";
-
-            //return null;
+            var family = (connectedElement as FamilyInstance)?.Symbol?.Family?.Name;
+            return string.IsNullOrWhiteSpace(family) ? null : Elements.Pipes.GetElementValue(family);
         }
 
         private static (string c1Out, string c2Out, string prepOut) AlphabeticalReorder(string c1Name, string c2Name, Element c1Element, Element c2Element)
         {
-            var items = new[]
+            var pairs = new List<(string Code, string Name)>
             {
-                new
-                {
-                    Code = MapToEndPrep(c1Name),
-                    Name = c1Name,
-                    IsPipe = Elements.IsPipe(c1Element)
-                },
-                new
-                {
-                    Code = MapToEndPrep(c2Name),
-                    Name = c2Name,
-                    IsPipe = Elements.IsPipe(c2Element)
-                }
+                (MapToEndPrep(c1Name, c1Element), c1Name),
+                (MapToEndPrep(c2Name, c2Element), c2Name)
             };
-
-            var pipeConfigs = AppConfig.CurrentConfig.PipeMapParameters;
-
-            var pairs = new List<(string code, string name)>();
-
-            foreach (var item in items)
-            {
-                // Add if code exists OR element is NOT a pipe
-                if (!string.IsNullOrEmpty(item.Code) || !item.IsPipe)
-                {
-                    pairs.Add((item.Code, item.Name));
-                }
-            }
-
-            pairs.Sort((a, b) => string.CompareOrdinal(a.code, b.code));
-
-            while (pairs.Count < 2)
-            {
-                if (pipeConfigs.EnableMapping && pipeConfigs.Unconnected != string.Empty)
-                    pairs.Add((pipeConfigs.Unconnected, "Unconnected"));
-                else
-                    pairs.Add((null, "Unconnected"));
-            }
-
-            string prep = string.Join("-", pairs.Where(p => !string.IsNullOrEmpty(p.code)).Select(p => p.code));
-
-            return (pairs[0].name, pairs[1].name, prep);
+            pairs.Sort((a, b) => string.CompareOrdinal(a.Code, b.Code));
+            string prep = string.Join("-", pairs.Select(pair => pair.Code).Where(code => !string.IsNullOrEmpty(code)));
+            return (pairs[0].Name, pairs[1].Name, prep);
         }
 
-        private static (string c1Out, string c2Out, string prepOut) AlphabeticalReorder(string c1Name, string c2Name)
-        {
-            var codes = new[] { MapToEndPrep(c1Name), MapToEndPrep(c2Name) };
-            var names = new[] { c1Name, c2Name };
-
-            var pipeConfigs = AppConfig.CurrentConfig.PipeMapParameters;
-            
-            var pairs = new List<(string code, string name)>();
-            
-            for (int i = 0; i < 2; i++)
-            {
-                if (!string.IsNullOrEmpty(codes[i]))
-                    pairs.Add((codes[i], names[i]));
-            }
-
-            pairs.Sort((a, b) => string.CompareOrdinal(a.code, b.code));
-
-            while (pairs.Count < 2)
-            {
-                if (pipeConfigs.EnableMapping && pipeConfigs.Unconnected != string.Empty)
-                    pairs.Add((pipeConfigs.Unconnected, "Unconnected"));
-                else 
-                    pairs.Add((null, "Unconnected"));  
-            }
-
-            string prep = string.Join("-", pairs.Where(p => !string.IsNullOrEmpty(p.code)).Select(p => p.code));
-
-            return (pairs[0].name, pairs[1].name, prep);
-        }
     }
 }

@@ -13,6 +13,10 @@ namespace ParallelSystemsPlugin.Helpers
 {
     public static class Config
     {
+        private const int CurrentEndPrepDefaultsVersion = 4;
+        private const string FerruleKeyword = "ferrule";
+        private const string FerruleCode = "BE";
+
         public static string GetConfigPath()
         {
             string revitYear = Configs.RevitConfig.RevitYear;
@@ -55,6 +59,9 @@ namespace ParallelSystemsPlugin.Helpers
                 if (config != null && config.HasNullProperty())
                     ApplyDefaults(config, GetDefaultConfig());
 
+                if (config != null)
+                    UpgradeEndPrepDefaults(config);
+
                 if (startup)
                     Configs.AppConfig.CurrentConfig = config ?? defaultConfig;
 
@@ -95,6 +102,61 @@ namespace ParallelSystemsPlugin.Helpers
             }
         }
 
+        public static void UpgradeEndPrepDefaults(ApplicationConfig config)
+        {
+            if (config.EndPrepDefaultsVersion >= CurrentEndPrepDefaultsVersion)
+                return;
+
+            if (config.EndPrepDefaultsVersion < 1)
+                ApplyFerruleDefaults(config);
+
+            if (config.EndPrepDefaultsVersion < 3)
+            {
+                // Previous versions could save rows that targeted fittings without assigning a code.
+                config.PipeEndPreps.RemoveAll(rule =>
+                    string.IsNullOrWhiteSpace(rule?.NameContains) || string.IsNullOrWhiteSpace(rule.Value));
+            }
+
+            foreach (var rules in new[] { config.PipeEndPreps, config.FittingsEndPreps })
+            {
+                rules.RemoveAll(rule => string.Equals(rule?.NameContains?.Trim(), "TUBE", StringComparison.OrdinalIgnoreCase) &&
+                    string.Equals(rule.Value?.Trim(), "SC", StringComparison.OrdinalIgnoreCase));
+            }
+
+            config.EndPrepDefaultsVersion = CurrentEndPrepDefaultsVersion;
+        }
+
+        private static void ApplyFerruleDefaults(ApplicationConfig config)
+        {
+            config.FittingsEndPreps.RemoveAll(rule =>
+                rule != null &&
+                string.Equals(rule.Value?.Trim(), "SC", StringComparison.OrdinalIgnoreCase) &&
+                (string.Equals(rule.NameContains?.Trim(), "SCH5", StringComparison.OrdinalIgnoreCase) ||
+                 string.Equals(rule.NameContains?.Trim(), "SCH10", StringComparison.OrdinalIgnoreCase) ||
+                 string.Equals(rule.NameContains?.Trim(), "SCH40", StringComparison.OrdinalIgnoreCase)));
+
+            foreach (var rules in new[] { config.PipeEndPreps, config.FittingsEndPreps })
+            {
+                if (!rules.Any(rule => string.Equals(rule?.NameContains?.Trim(), FerruleKeyword, StringComparison.OrdinalIgnoreCase)))
+                    rules.Add(new EndPrep { NameContains = FerruleKeyword, Value = FerruleCode });
+            }
+
+            if (string.IsNullOrWhiteSpace(config.PipeMapParameters.HeaderND))
+                config.PipeMapParameters.HeaderND = config.FittingsMapParameters.HeaderND ?? "Header ND";
+        }
+
+        public static string GetEndPrepCode(IEnumerable<EndPrep> rules, string name)
+        {
+            if (string.IsNullOrWhiteSpace(name))
+                return null;
+
+            return rules
+                .Where(rule => !string.IsNullOrWhiteSpace(rule?.NameContains) && !string.IsNullOrWhiteSpace(rule.Value))
+                .OrderByDescending(rule => rule.NameContains.Length)
+                .FirstOrDefault(rule => name.IndexOf(rule.NameContains, StringComparison.OrdinalIgnoreCase) >= 0)
+                ?.Value;
+        }
+
         public static ApplicationConfig GetDefaultConfig()
         {
             var defaultConfig = new ApplicationConfig();
@@ -107,8 +169,10 @@ namespace ParallelSystemsPlugin.Helpers
                 defaultConfig.PipeMapParameters.End1 = "C1";
                 defaultConfig.PipeMapParameters.End2 = "C2";
                 defaultConfig.PipeMapParameters.EndPrep = "Pipe End Prep";
+                defaultConfig.PipeMapParameters.HeaderND = "Header ND";
                 defaultConfig.PipeMapParameters.Unconnected = "Unconnected";
                 defaultConfig.PipeMapParameters.EnableMapping = false;
+                defaultConfig.EndPrepDefaultsVersion = CurrentEndPrepDefaultsVersion;
 
                 // Ignore Components
                 defaultConfig.PipeIgnoreComponents = new List<IgnoreComponent>
@@ -131,7 +195,8 @@ namespace ParallelSystemsPlugin.Helpers
                     new EndPrep { NameContains = "end",      Value = "BE" },
                     new EndPrep { NameContains = "flange",   Value = "PE" },
                     new EndPrep { NameContains = "coupling", Value = "RG" },
-                    new EndPrep { NameContains = "branch",   Value = "SC" }
+                    new EndPrep { NameContains = "branch",   Value = "SC" },
+                    new EndPrep { NameContains = FerruleKeyword, Value = FerruleCode }
                 };
 
                 // Changed by Jhay: populated DN-based flange fit-up defaults.
@@ -162,12 +227,9 @@ namespace ParallelSystemsPlugin.Helpers
                 // Fittings End Prep
                 defaultConfig.FittingsEndPreps = new List<EndPrep>
                 {
-                    new EndPrep { NameContains = "SCH5",     Value = "SC" },
-                    new EndPrep { NameContains = "SCH10",    Value = "SC" },
-                    new EndPrep { NameContains = "SCH40",    Value = "SC" },
-                    new EndPrep { NameContains = "TUBE",     Value = "SC" },
                     new EndPrep { NameContains = "branch",   Value = "SC" },
-                    new EndPrep { NameContains = "nipple",   Value = "THR" }
+                    new EndPrep { NameContains = "nipple",   Value = "THR" },
+                    new EndPrep { NameContains = FerruleKeyword, Value = FerruleCode }
                 };
 
                 // Allow Map Fittings To
