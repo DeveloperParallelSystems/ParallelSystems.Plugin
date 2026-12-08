@@ -1345,12 +1345,14 @@ namespace ParallelSystemsPlugin.Fabrication
                 (int)Math.Ceiling(
                     circumferenceMillimetres / 2.0);
 
-            const int smoothSaddleSampleMultiple = 16;
+            // Sample the actual saddle densely enough for the refined fits.
+            // Every span boundary must coincide with a calculated sample.
+            const int smoothSaddleSampleMultiple = 64;
 
             segmentCount = Math.Max(
-                128,
+                256,
                 Math.Min(
-                    256,
+                    512,
                     segmentCount));
 
             segmentCount =
@@ -1359,10 +1361,6 @@ namespace ParallelSystemsPlugin.Fabrication
                   1) /
                  smoothSaddleSampleMultiple) *
                 smoothSaddleSampleMultiple;
-
-            segmentCount = Math.Min(
-                256,
-                segmentCount);
 
             bool outletShouldChamfer =
                 outletBore != null &&
@@ -3511,11 +3509,7 @@ namespace ParallelSystemsPlugin.Fabrication
                 }
             }
 
-            // Keep the fallback comfortably inside the same 0.1 mm geometric
-            // deviation budget used by the compact BRep selector. Most of the
-            // circumferential accuracy is already present in the 128-256 source
-            // samples; this tolerance only controls subdivision through cubic
-            // transition bands.
+            // This tolerance controls subdivision through cubic transition bands.
             double targetDeviation =
                 Math.Max(
                     GeometryTolerance * 100.0,
@@ -6714,6 +6708,12 @@ namespace ParallelSystemsPlugin.Fabrication
                     fallbackSplineSpanCount);
             }
 
+            // Increasing the patch count only moves seams. Refine the spline
+            // itself when neither compact fit captures the saddle curvature.
+            int compactCount = candidateSplineSpanCounts.Count;
+            candidateSplineSpanCounts.Add(32);
+            candidateSplineSpanCounts.Add(64);
+
             double minimumAcceptedLength =
                 shortCurveTolerance *
                 1.05;
@@ -6769,9 +6769,12 @@ namespace ParallelSystemsPlugin.Fabrication
 
             const int maximumBuildLayoutsPerSpanCount = 3;
 
-            foreach (int currentSplineSpanCount in
-                     candidateSplineSpanCounts)
+            for (int fit = 0; fit < candidateSplineSpanCounts.Count; fit++)
             {
+                if (fit >= compactCount && layouts.Count > 0)
+                    break;
+
+                int currentSplineSpanCount = candidateSplineSpanCounts[fit];
                 if (currentSplineSpanCount <
                         topologicalPatchCount ||
                     (currentSplineSpanCount %

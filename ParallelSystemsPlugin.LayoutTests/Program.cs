@@ -28,6 +28,8 @@ internal static class Program
             if (args.Contains("--end-prep-config")) return 0;
             CompanyLogoTests.Run();
             PdfConflictTests.ExcelCutListEntryDoesNotInitializePdf();
+            BranchLayoutTests.Run();
+            if (args.Contains("--branch")) return 0;
             if (args.Contains("--description-audit"))
             {
                 LabelDescriptionTests.Run();
