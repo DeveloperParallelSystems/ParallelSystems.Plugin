@@ -55,7 +55,7 @@ namespace ParallelSystemPlugin.Commands
             var config = AppConfig.CurrentConfig;
             var pipeConfig = config.PipeMapParameters ?? new MapParameters();
             var pipes = CollectPipes(doc, activeView.Id);
-            var branches = CollectBranches(doc, activeView.Id, config.PipeEndPreps);
+            var branches = CollectBranches(doc, activeView.Id);
 
             if (pipes.Count == 0 && branches.Count == 0)
             {
@@ -149,7 +149,7 @@ namespace ParallelSystemPlugin.Commands
 
                 // Recollect both categories so preflight checks the new bindings on fresh elements.
                 pipes = CollectPipes(doc, activeView.Id);
-                branches = CollectBranches(doc, activeView.Id, config.PipeEndPreps);
+                branches = CollectBranches(doc, activeView.Id);
                 preflight = AnalyzeConfiguredParameters(doc, pipes, branches, configuredParameters);
                 var remainingProblems = preflight
                     .Where(x => x.State != MappingParameterState.Usable)
@@ -271,26 +271,14 @@ namespace ParallelSystemPlugin.Commands
                 .ToElements();
         }
 
-        internal static IList<Element> CollectBranches(Document doc, ElementId viewId, IEnumerable<EndPrep> rules)
+        internal static IList<Element> CollectBranches(Document doc, ElementId viewId)
         {
-            var keywords = rules
-                .Where(rule => rule?.MapFitting == true && !string.IsNullOrWhiteSpace(rule.NameContains))
-                .Select(rule => rule.NameContains.Trim())
-                .Distinct(StringComparer.OrdinalIgnoreCase)
-                .ToArray();
-            if (keywords.Length == 0)
-                return Array.Empty<Element>();
-
             return new FilteredElementCollector(doc, viewId)
                 .OfCategory(BuiltInCategory.OST_PipeFitting)
                 .WhereElementIsNotElementType()
-                .OfType<FamilyInstance>()
-                .Where(instance =>
-                {
-                    string familyAndType = $"{instance.Symbol?.Family?.Name} {instance.Name}";
-                    return keywords.Any(keyword => familyAndType.IndexOf(keyword, StringComparison.OrdinalIgnoreCase) >= 0);
-                })
-                .Cast<Element>()
+                .Where(element => element is FamilyInstance instance &&
+                    $"{instance.Symbol?.Family?.Name} {instance.Name}"
+                        .IndexOf("branch", StringComparison.OrdinalIgnoreCase) >= 0)
                 .ToList();
         }
 

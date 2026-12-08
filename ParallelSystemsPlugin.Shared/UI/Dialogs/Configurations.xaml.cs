@@ -1160,12 +1160,7 @@ namespace ParallelSystemsPlugin.UI.Dialogs
         {
             return new ObservableCollection<EndPrep>((rules ?? Enumerable.Empty<EndPrep>())
                 .Where(rule => rule != null)
-                .Select(rule => new EndPrep
-                {
-                    NameContains = rule.NameContains,
-                    Value = rule.Value,
-                    MapFitting = rule.MapFitting
-                }));
+                .Select(rule => new EndPrep { NameContains = rule.NameContains, Value = rule.Value }));
         }
 
         private static ObservableCollection<IgnoreComponent> CopyIgnoreRules(IEnumerable<IgnoreComponent> rules)
@@ -1209,8 +1204,7 @@ namespace ParallelSystemsPlugin.UI.Dialogs
                     .ToList();
 
                 newConfig.PipeEndPreps = (PipeEndPreps ?? new ObservableCollection<EndPrep>())
-                    .Where(x => !string.IsNullOrWhiteSpace(x.NameContains) &&
-                        (x.MapFitting || !string.IsNullOrWhiteSpace(x.Value)))
+                    .Where(x => !string.IsNullOrWhiteSpace(x.NameContains) && !string.IsNullOrWhiteSpace(x.Value))
                     .ToList();
 
                 // ===== Fittings =====

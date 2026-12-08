@@ -13,8 +13,7 @@ namespace ParallelSystemsPlugin.Helpers
 {
     public static class Config
     {
-        private const int CurrentEndPrepDefaultsVersion = 2;
-        private const string DefaultBranchKeyword = "branch";
+        private const int CurrentEndPrepDefaultsVersion = 3;
         private const string FerruleKeyword = "ferrule";
         private const string FerruleCode = "BE";
 
@@ -111,7 +110,9 @@ namespace ParallelSystemsPlugin.Helpers
             if (config.EndPrepDefaultsVersion < 1)
                 ApplyFerruleDefaults(config);
 
-            MoveBranchFilterIntoRules(config);
+            // Previous versions could save rows that targeted fittings without assigning a code.
+            config.PipeEndPreps.RemoveAll(rule =>
+                string.IsNullOrWhiteSpace(rule?.NameContains) || string.IsNullOrWhiteSpace(rule.Value));
             config.EndPrepDefaultsVersion = CurrentEndPrepDefaultsVersion;
         }
 
@@ -132,26 +133,6 @@ namespace ParallelSystemsPlugin.Helpers
 
             if (string.IsNullOrWhiteSpace(config.PipeMapParameters.HeaderND))
                 config.PipeMapParameters.HeaderND = config.FittingsMapParameters.HeaderND ?? "Header ND";
-        }
-
-        private static void MoveBranchFilterIntoRules(ApplicationConfig config)
-        {
-            foreach (var rule in config.PipeEndPreps.Where(rule => rule != null))
-                rule.MapFitting = false;
-
-            string keyword = (config.LegacyPipeBranchFilter ?? DefaultBranchKeyword).Trim();
-            if (keyword.Length == 0)
-                return;
-
-            var targetRule = config.PipeEndPreps.FirstOrDefault(rule =>
-                string.Equals(rule?.NameContains?.Trim(), keyword, StringComparison.OrdinalIgnoreCase));
-            if (targetRule == null)
-            {
-                targetRule = new EndPrep { NameContains = keyword };
-                config.PipeEndPreps.Add(targetRule);
-            }
-
-            targetRule.MapFitting = true;
         }
 
         public static string GetEndPrepCode(IEnumerable<EndPrep> rules, string name)
@@ -204,7 +185,7 @@ namespace ParallelSystemsPlugin.Helpers
                     new EndPrep { NameContains = "end",      Value = "BE" },
                     new EndPrep { NameContains = "flange",   Value = "PE" },
                     new EndPrep { NameContains = "coupling", Value = "RG" },
-                    new EndPrep { NameContains = DefaultBranchKeyword, Value = "SC", MapFitting = true },
+                    new EndPrep { NameContains = "branch",   Value = "SC" },
                     new EndPrep { NameContains = FerruleKeyword, Value = FerruleCode }
                 };
 

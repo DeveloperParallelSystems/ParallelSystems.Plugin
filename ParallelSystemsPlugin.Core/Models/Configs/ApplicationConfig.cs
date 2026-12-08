@@ -4,7 +4,6 @@ using System.Linq;
 using System.Reflection;
 using System.Text;
 using System.Threading.Tasks;
-using Newtonsoft.Json;
 
 namespace ParallelSystemsPlugin.Models.Configs
 {
@@ -13,11 +12,6 @@ namespace ParallelSystemsPlugin.Models.Configs
         public MapParameters PipeMapParameters { get; set; }
         public List<IgnoreComponent> PipeIgnoreComponents { get; set; } 
         public List<EndPrep> PipeEndPreps { get; set; }
-        internal string LegacyPipeBranchFilter { get; private set; }
-
-        [JsonProperty("PipeBranchFilter")]
-        private string SavedPipeBranchFilter { set => LegacyPipeBranchFilter = value; }
-
         public MapParameters FittingsMapParameters { get; set; }
         public List<IgnoreComponent> FittingsIgnoreComponents { get; set; }
         public List<EndPrep> FittingsEndPreps { get; set; }

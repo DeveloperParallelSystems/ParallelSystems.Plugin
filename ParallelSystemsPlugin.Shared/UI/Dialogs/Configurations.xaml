@@ -126,12 +126,6 @@
                             <DataGrid.Columns>
                                 <DataGridTextColumn Header="Name Contains" Binding="{Binding NameContains}" Width="*"/>
                                 <DataGridTextColumn Header="Value" Binding="{Binding Value}" Width="200"/>
-                                <DataGridCheckBoxColumn Binding="{Binding MapFitting, UpdateSourceTrigger=PropertyChanged}" Width="130">
-                                    <DataGridCheckBoxColumn.Header>
-                                        <TextBlock Text="Map Fitting"
-                                                   ToolTip="Also map and clear fittings whose family or type name matches this row. Leave Value blank to target fittings without assigning an end-prep code."/>
-                                    </DataGridCheckBoxColumn.Header>
-                                </DataGridCheckBoxColumn>
                             </DataGrid.Columns>
 
                             <!-- Context Menu -->
