@@ -82,12 +82,7 @@ namespace ParallelSystemsPlugin.Helpers
 
             public static string GetElementValue(string elementName)
             {
-                var name = elementName.ToLowerInvariant();
-
-                return AppConfig.CurrentConfig.PipeEndPreps
-                    .OrderByDescending(i => i.NameContains.Length) // longest first
-                    .FirstOrDefault(i => name.Contains(i.NameContains.ToLowerInvariant()))
-                    ?.Value;
+                return Config.GetEndPrepCode(AppConfig.CurrentConfig.PipeEndPreps, elementName);
             }
         }
         #endregion

@@ -33,7 +33,7 @@ namespace ParallelSystemPlugin.Commands
 
             var config = AppConfig.CurrentConfig;
             var pipes = MapPipesCommand.CollectPipes(doc, activeView.Id);
-            var branches = MapPipesCommand.CollectBranches(doc, activeView.Id, config.PipeBranchFilter);
+            var branches = MapPipesCommand.CollectBranches(doc, activeView.Id, config.PipeEndPreps);
 
             if (pipes.Count == 0 && branches.Count == 0)
             {

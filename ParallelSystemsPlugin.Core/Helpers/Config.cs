@@ -13,7 +13,8 @@ namespace ParallelSystemsPlugin.Helpers
 {
     public static class Config
     {
-        private const int CurrentEndPrepDefaultsVersion = 1;
+        private const int CurrentEndPrepDefaultsVersion = 2;
+        private const string DefaultBranchKeyword = "branch";
         private const string FerruleKeyword = "ferrule";
         private const string FerruleCode = "BE";
 
@@ -107,6 +108,15 @@ namespace ParallelSystemsPlugin.Helpers
             if (config.EndPrepDefaultsVersion >= CurrentEndPrepDefaultsVersion)
                 return;
 
+            if (config.EndPrepDefaultsVersion < 1)
+                ApplyFerruleDefaults(config);
+
+            MoveBranchFilterIntoRules(config);
+            config.EndPrepDefaultsVersion = CurrentEndPrepDefaultsVersion;
+        }
+
+        private static void ApplyFerruleDefaults(ApplicationConfig config)
+        {
             config.FittingsEndPreps.RemoveAll(rule =>
                 rule != null &&
                 string.Equals(rule.Value?.Trim(), "SC", StringComparison.OrdinalIgnoreCase) &&
@@ -122,8 +132,38 @@ namespace ParallelSystemsPlugin.Helpers
 
             if (string.IsNullOrWhiteSpace(config.PipeMapParameters.HeaderND))
                 config.PipeMapParameters.HeaderND = config.FittingsMapParameters.HeaderND ?? "Header ND";
+        }
 
-            config.EndPrepDefaultsVersion = CurrentEndPrepDefaultsVersion;
+        private static void MoveBranchFilterIntoRules(ApplicationConfig config)
+        {
+            foreach (var rule in config.PipeEndPreps.Where(rule => rule != null))
+                rule.MapFitting = false;
+
+            string keyword = (config.LegacyPipeBranchFilter ?? DefaultBranchKeyword).Trim();
+            if (keyword.Length == 0)
+                return;
+
+            var targetRule = config.PipeEndPreps.FirstOrDefault(rule =>
+                string.Equals(rule?.NameContains?.Trim(), keyword, StringComparison.OrdinalIgnoreCase));
+            if (targetRule == null)
+            {
+                targetRule = new EndPrep { NameContains = keyword };
+                config.PipeEndPreps.Add(targetRule);
+            }
+
+            targetRule.MapFitting = true;
+        }
+
+        public static string GetEndPrepCode(IEnumerable<EndPrep> rules, string name)
+        {
+            if (string.IsNullOrWhiteSpace(name))
+                return null;
+
+            return rules
+                .Where(rule => !string.IsNullOrWhiteSpace(rule?.NameContains) && !string.IsNullOrWhiteSpace(rule.Value))
+                .OrderByDescending(rule => rule.NameContains.Length)
+                .FirstOrDefault(rule => name.IndexOf(rule.NameContains, StringComparison.OrdinalIgnoreCase) >= 0)
+                ?.Value;
         }
 
         public static ApplicationConfig GetDefaultConfig()
@@ -141,7 +181,6 @@ namespace ParallelSystemsPlugin.Helpers
                 defaultConfig.PipeMapParameters.HeaderND = "Header ND";
                 defaultConfig.PipeMapParameters.Unconnected = "Unconnected";
                 defaultConfig.PipeMapParameters.EnableMapping = false;
-                defaultConfig.PipeBranchFilter = "branch";
                 defaultConfig.EndPrepDefaultsVersion = CurrentEndPrepDefaultsVersion;
 
                 // Ignore Components
@@ -165,7 +204,7 @@ namespace ParallelSystemsPlugin.Helpers
                     new EndPrep { NameContains = "end",      Value = "BE" },
                     new EndPrep { NameContains = "flange",   Value = "PE" },
                     new EndPrep { NameContains = "coupling", Value = "RG" },
-                    new EndPrep { NameContains = "branch",   Value = "SC" },
+                    new EndPrep { NameContains = DefaultBranchKeyword, Value = "SC", MapFitting = true },
                     new EndPrep { NameContains = FerruleKeyword, Value = FerruleCode }
                 };
 

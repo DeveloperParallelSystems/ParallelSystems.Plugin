@@ -1,8 +1,4 @@
-using System;
-using System.Collections.Generic;
-using System.Linq;
-using System.Text;
-using System.Threading.Tasks;
+using Newtonsoft.Json;
 
 namespace ParallelSystemsPlugin.Models.Configs
 {
@@ -10,5 +6,8 @@ namespace ParallelSystemsPlugin.Models.Configs
     {
         public string NameContains { get; set; }
         public string Value { get; set; }
+
+        [JsonProperty(DefaultValueHandling = DefaultValueHandling.Ignore)]
+        public bool MapFitting { get; set; }
     }
 }

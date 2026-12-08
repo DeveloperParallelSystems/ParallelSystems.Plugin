@@ -101,7 +101,7 @@ The ParallelSystems ribbon is created when Revit starts. Protected commands beco
 
 **Map Pipe End Prep**
 
-- Processes pipes and matching branch fittings in the active view. The default branch filter matches family and type names containing `branch`.
+- Processes pipes and fittings in the active view. Fittings qualify when their family or type name matches a rule with Map Fitting checked. The default `branch` rule is checked.
 - Reads the connected elements at each end and uses the same mapping table for both target categories. The default `ferrule` rule maps ferrules to `BE`.
 - Writes whichever End 1, End 2, and Pipe End Prep parameters are configured. Each output is optional and works independently; blank fields are ignored.
 - Uses the configured mapping table, ignored-component rules, and unconnected value.
@@ -251,8 +251,7 @@ When the required information cannot be resolved, the command reports the affect
 - Map Parameters: End 1, End 2, Pipe End Prep, unconnected value, and Enable Mapping.
 - End 1, End 2, and Pipe End Prep are independent optional mappings. Leading and trailing spaces are removed when the configuration is saved.
 - Ignore Components: name-contains rules.
-- Pipe End Prep: name-contains to end-prep value mapping.
-- Branch family/type contains: a case-insensitive filter for branch fittings. Leave it blank to map pipes only.
+- Pipe and Branch End Prep Rules: Name Contains assigns an end-prep code to matching connected components. Check Map Fitting to also include matching fitting family or type names as mapping and clearing targets. A checked row can have a blank Value to select targets without adding a code. Uncheck all rows to map pipes only.
 - Branch Header ND: the destination parameter for the largest resolved connected pipe diameter.
 
 **Experimental**

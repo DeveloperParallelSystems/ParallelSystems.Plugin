@@ -55,7 +55,7 @@ namespace ParallelSystemPlugin.Commands
             var config = AppConfig.CurrentConfig;
             var pipeConfig = config.PipeMapParameters ?? new MapParameters();
             var pipes = CollectPipes(doc, activeView.Id);
-            var branches = CollectBranches(doc, activeView.Id, config.PipeBranchFilter);
+            var branches = CollectBranches(doc, activeView.Id, config.PipeEndPreps);
 
             if (pipes.Count == 0 && branches.Count == 0)
             {
@@ -149,7 +149,7 @@ namespace ParallelSystemPlugin.Commands
 
                 // Recollect both categories so preflight checks the new bindings on fresh elements.
                 pipes = CollectPipes(doc, activeView.Id);
-                branches = CollectBranches(doc, activeView.Id, config.PipeBranchFilter);
+                branches = CollectBranches(doc, activeView.Id, config.PipeEndPreps);
                 preflight = AnalyzeConfiguredParameters(doc, pipes, branches, configuredParameters);
                 var remainingProblems = preflight
                     .Where(x => x.State != MappingParameterState.Usable)
@@ -271,18 +271,26 @@ namespace ParallelSystemPlugin.Commands
                 .ToElements();
         }
 
-        internal static IList<Element> CollectBranches(Document doc, ElementId viewId, string filter)
+        internal static IList<Element> CollectBranches(Document doc, ElementId viewId, IEnumerable<EndPrep> rules)
         {
-            if (string.IsNullOrWhiteSpace(filter))
+            var keywords = rules
+                .Where(rule => rule?.MapFitting == true && !string.IsNullOrWhiteSpace(rule.NameContains))
+                .Select(rule => rule.NameContains.Trim())
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToArray();
+            if (keywords.Length == 0)
                 return Array.Empty<Element>();
 
-            string keyword = filter.Trim();
             return new FilteredElementCollector(doc, viewId)
                 .OfCategory(BuiltInCategory.OST_PipeFitting)
                 .WhereElementIsNotElementType()
-                .Where(element => element is FamilyInstance instance &&
-                    ($"{instance.Symbol?.Family?.Name} {instance.Name}")
-                        .IndexOf(keyword, StringComparison.OrdinalIgnoreCase) >= 0)
+                .OfType<FamilyInstance>()
+                .Where(instance =>
+                {
+                    string familyAndType = $"{instance.Symbol?.Family?.Name} {instance.Name}";
+                    return keywords.Any(keyword => familyAndType.IndexOf(keyword, StringComparison.OrdinalIgnoreCase) >= 0);
+                })
+                .Cast<Element>()
                 .ToList();
         }
 

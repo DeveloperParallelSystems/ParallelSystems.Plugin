@@ -201,7 +201,6 @@ namespace ParallelSystemsPlugin.UI.Dialogs
             PipeEnd1TextBox.Text = config.PipeMapParameters?.End1 ?? "";
             PipeEnd2TextBox.Text = config.PipeMapParameters?.End2 ?? "";
             PipeEndPrepTextBox.Text = config.PipeMapParameters?.EndPrep ?? "";
-            PipeBranchFilterTextBox.Text = config.PipeBranchFilter ?? "";
             PipeHeaderNDTextBox.Text = config.PipeMapParameters?.HeaderND ?? "";
 
             PipeUnconnectedTextBox.Text = config.PipeMapParameters?.Unconnected ?? "";
@@ -334,7 +333,8 @@ namespace ParallelSystemsPlugin.UI.Dialogs
             PipeTooLongTextbox.Text = pipeFilterConfig.LongPipeLength.ToString(CultureInfo.InvariantCulture);
             PipeTooShortTextbox.Text = pipeFilterConfig.ShortPipeLength.ToString(CultureInfo.InvariantCulture);
 
-            var endPrepFilters = Helpers.EndPrepFilter.GetFilterConfigurations(PipeEndPreps.Select(x => x.Value).Distinct().ToList());
+            var endPrepFilters = Helpers.EndPrepFilter.GetFilterConfigurations(PipeEndPreps
+                .Select(rule => rule.Value).Where(value => !string.IsNullOrWhiteSpace(value)).Distinct().ToList());
 
             endPrepFilters = Helpers.EndPrepFilter.MatchMethod(endPrepFilters, config.ToolsConfig.EndPrepFilterConfigs);
 
@@ -1160,7 +1160,12 @@ namespace ParallelSystemsPlugin.UI.Dialogs
         {
             return new ObservableCollection<EndPrep>((rules ?? Enumerable.Empty<EndPrep>())
                 .Where(rule => rule != null)
-                .Select(rule => new EndPrep { NameContains = rule.NameContains, Value = rule.Value }));
+                .Select(rule => new EndPrep
+                {
+                    NameContains = rule.NameContains,
+                    Value = rule.Value,
+                    MapFitting = rule.MapFitting
+                }));
         }
 
         private static ObservableCollection<IgnoreComponent> CopyIgnoreRules(IEnumerable<IgnoreComponent> rules)
@@ -1183,7 +1188,6 @@ namespace ParallelSystemsPlugin.UI.Dialogs
             {
                 var newConfig = new ApplicationConfig
                 {
-                    PipeBranchFilter = PipeBranchFilterTextBox.Text.Trim(),
                     EnableLegacyFittingsEndPrep = EnableLegacyFittingsEndPrepCheckBox.IsChecked == true,
                     EndPrepDefaultsVersion = Configs.AppConfig.CurrentConfig.EndPrepDefaultsVersion
                 };
@@ -1205,7 +1209,8 @@ namespace ParallelSystemsPlugin.UI.Dialogs
                     .ToList();
 
                 newConfig.PipeEndPreps = (PipeEndPreps ?? new ObservableCollection<EndPrep>())
-                    .Where(x => !string.IsNullOrWhiteSpace(x.NameContains) && !string.IsNullOrWhiteSpace(x.Value))
+                    .Where(x => !string.IsNullOrWhiteSpace(x.NameContains) &&
+                        (x.MapFitting || !string.IsNullOrWhiteSpace(x.Value)))
                     .ToList();
 
                 // ===== Fittings =====
@@ -1353,7 +1358,8 @@ namespace ParallelSystemsPlugin.UI.Dialogs
 
                 newConfig.ToolsConfig.EndPrepFilterConfigs = EndPrepFilters.ToList();
 
-                var endPrepFilters = Helpers.EndPrepFilter.GetFilterConfigurations(PipeEndPreps.Select(x => x.Value).Distinct().ToList());
+                var endPrepFilters = Helpers.EndPrepFilter.GetFilterConfigurations(newConfig.PipeEndPreps
+                    .Select(rule => rule.Value).Where(value => !string.IsNullOrWhiteSpace(value)).Distinct().ToList());
 
                 endPrepFilters = Helpers.EndPrepFilter.MatchMethod(endPrepFilters, newConfig.ToolsConfig.EndPrepFilterConfigs);
 
