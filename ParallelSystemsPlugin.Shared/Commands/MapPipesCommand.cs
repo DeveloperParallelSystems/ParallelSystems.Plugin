@@ -176,7 +176,7 @@ namespace ParallelSystemPlugin.Commands
                 targets.RemoveAll(target => !target.IsBranch);
 
             int processed = 0;
-            int headerIssues = 0;
+            var headerIssues = new List<string>();
             var nameCache = new Dictionary<ElementId, string>();
             var cmCache = new Dictionary<ElementId, ConnectorManager>();
             var diameterCache = new Dictionary<ElementId, double?>();
@@ -221,14 +221,19 @@ namespace ParallelSystemPlugin.Commands
                         {
                             Parameter destination = target.Element.LookupParameter(headerND);
                             double? diameter = MapFittingsCommand.GetLargestConnectedPipeDiameter(neighbors, diameterCache);
-                            if (destination == null || destination.IsReadOnly ||
-                                (destination.StorageType != StorageType.Double &&
-                                 destination.StorageType != StorageType.Integer &&
-                                 destination.StorageType != StorageType.String) ||
-                                (diameter.HasValue && !MapFittingsCommand.TrySetHeaderND(destination, diameter.Value)))
+                            string issue = null;
+                            if (destination == null)
+                                issue = "parameter is missing";
+                            else if (!diameter.HasValue)
+                                issue = "no connected header pipe diameter was found";
+                            else if (!MapFittingsCommand.TrySetHeaderND(destination, diameter.Value))
                             {
-                                headerIssues++;
+                                issue = destination.IsReadOnly
+                                    ? "parameter is read-only and does not match the connected pipe; check the family formula or driving dimension"
+                                    : "parameter could not be updated; check its type and constraints";
                             }
+                            if (issue != null)
+                                headerIssues.Add($"Branch {RevitApiCompatibility.GetElementIdValue(target.Element.Id)}: {issue}.");
                         }
 
                         processed++;
@@ -247,10 +252,13 @@ namespace ParallelSystemPlugin.Commands
                 }
 
                 string status = $"Processed {processed} pipes and branch fittings.";
-                if (headerIssues > 0)
-                    status += $" Could not write \"{headerND}\" on {headerIssues} branch fitting(s).";
+                if (headerIssues.Count > 0)
+                    status += $"\n\nCould not update \"{headerND}\" on {headerIssues.Count} branch fitting(s):\n"
+                        + string.Join("\n", headerIssues);
 
-                win.Done(status, targets.Count, "Mapping Pipe End Prep Completed");
+                win.Done(status, targets.Count, headerIssues.Count > 0
+                    ? "Pipe End Prep Completed with Warnings"
+                    : "Mapping Pipe End Prep Completed");
                 return Result.Succeeded;
             }
             catch (Exception ex)

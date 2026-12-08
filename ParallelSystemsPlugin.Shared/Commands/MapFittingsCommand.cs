@@ -661,7 +661,7 @@ namespace ParallelSystemPlugin.Commands
 
         internal static bool TrySetHeaderND(Parameter headerParam, double maxDiamFt)
         {
-            if (headerParam == null || headerParam.IsReadOnly)
+            if (headerParam == null)
                 return false;
 
             try
@@ -670,15 +670,17 @@ namespace ParallelSystemPlugin.Commands
                 {
                     case StorageType.Double:
                         return (headerParam.HasValue && Math.Abs(headerParam.AsDouble() - maxDiamFt) <= 1e-09)
-                            || headerParam.Set(maxDiamFt);
+                            || (!headerParam.IsReadOnly && headerParam.Set(maxDiamFt));
 
                     case StorageType.Integer:
                         int mm = (int)Math.Round(maxDiamFt * FT_TO_MM);
-                        return (headerParam.HasValue && headerParam.AsInteger() == mm) || headerParam.Set(mm);
+                        return (headerParam.HasValue && headerParam.AsInteger() == mm)
+                            || (!headerParam.IsReadOnly && headerParam.Set(mm));
 
                     case StorageType.String:
                         string s = ((int)Math.Round(maxDiamFt * FT_TO_MM)).ToString();
-                        return string.Equals(headerParam.AsString(), s, StringComparison.Ordinal) || headerParam.Set(s);
+                        return string.Equals(headerParam.AsString(), s, StringComparison.Ordinal)
+                            || (!headerParam.IsReadOnly && headerParam.Set(s));
 
                     default:
                         return false;
