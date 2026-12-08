@@ -107,6 +107,7 @@ The ParallelSystems ribbon is created when Revit starts. Protected commands beco
 - Uses the configured mapping table, ignored-component rules, and unconnected value.
 - Checks that the configured End 1, End 2, and End Prep outputs are writable Text instance parameters on the applicable targets. If a parameter is missing, you can confirm creation or extension of its binding to Pipes or Pipe Fittings. The command rechecks updated bindings before writing.
 - Writes the largest resolved connected pipe diameter to the configured Branch Header ND parameter on each matching branch. Leave the destination blank to skip it.
+- When Auto Connect End Prep is enabled, an open piping end in the active view can use the closest open end on another element within the configured gap. The match must be the closest in both directions, with ties left unresolved. Inferred connections are used for end-prep mapping only.
 
 **Clear Pipe End Prep**
 
@@ -253,6 +254,7 @@ When the required information cannot be resolved, the command reports the affect
 - Ignore Components: name-contains rules.
 - Pipe and Branch End Prep Rules: Name Contains assigns an end-prep code to matching connected components. Every rule applies when mapping either a pipe or a branch fitting.
 - Branch Header ND: the destination parameter for the largest resolved connected pipe diameter.
+- Auto Connect End Prep: enabled by default with a maximum connector gap of 3 mm. The setting also applies to the experimental Map Fittings End Prep command when enabled.
 
 **Experimental**
 

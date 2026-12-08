@@ -137,6 +137,8 @@ namespace ParallelSystemPlugin.Commands
                 win.Dispatcher.Invoke(() => { }, System.Windows.Threading.DispatcherPriority.Render);
                 win.Dispatcher.Invoke(() => { }, System.Windows.Threading.DispatcherPriority.Background);
 
+                var proximity = EndPrepProximity.Create(doc, activeView.Id, AppConfig.CurrentConfig.AutoConnectEndPrep);
+
                 using (Transaction tx = new Transaction(doc, "Map Fitting End Prep"))
                 {
                     tx.Start();
@@ -167,7 +169,7 @@ namespace ParallelSystemPlugin.Commands
                         List<Element> neigh = GetConnectedMainEnds(fitting, cmCache, owner =>
                             Elements.Fittings.IsIgnoreComponents(owner, bestNameCache) ||
                             Elements.Pipes.IsIgnoreComponentsByCat(owner) ||
-                            Elements.Fittings.IsIgnoreComponentsByFamName(owner));
+                            Elements.Fittings.IsIgnoreComponentsByFamName(owner), proximity);
                         Element c1Elem = neigh.Count > 0 ? neigh[0] : null;
                         Element c2Elem = neigh.Count > 1 ? neigh[1] : null;
 
@@ -360,7 +362,8 @@ namespace ParallelSystemPlugin.Commands
         internal static List<Element> GetConnectedMainEnds(
             Element fitting,
             Dictionary<ElementId, ConnectorManager> cmCache,
-            Func<Element, bool> isIgnored)
+            Func<Element, bool> isIgnored,
+            EndPrepProximity proximity)
         {
             ConnectorManager cm = GetConnectorManager(fitting, cmCache);
             List<Element> results = new List<Element>(2);
@@ -373,6 +376,9 @@ namespace ParallelSystemPlugin.Commands
             {
                 foreach (Connector r in c.AllRefs)
                 {
+                    if (proximity != null && r.ConnectorType == ConnectorType.Logical)
+                        continue;
+
                     Element owner = r.Owner;
                     if (owner == null || owner.Id == fitting.Id) continue;
 
@@ -399,6 +405,25 @@ namespace ParallelSystemPlugin.Commands
                                 return results;
                         }
                     }
+                }
+            }
+
+            if (proximity != null)
+            {
+                foreach (Connector connector in cm.Connectors)
+                {
+                    Element candidate = proximity.GetNeighbor(connector);
+                    if (candidate == null)
+                        continue;
+
+                    Element final = GetValidConnectedElement(candidate, fitting, cmCache, isIgnored,
+                        new HashSet<long> { fittingId }, 0);
+                    if (final == null || !seen.Add(RevitApiCompatibility.GetElementIdValue(final.Id)))
+                        continue;
+
+                    results.Add(final);
+                    if (results.Count == 2)
+                        break;
                 }
             }
 

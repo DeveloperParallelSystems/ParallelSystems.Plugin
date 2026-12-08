@@ -206,6 +206,10 @@ namespace ParallelSystemsPlugin.UI.Dialogs
             PipeUnconnectedTextBox.Text = config.PipeMapParameters?.Unconnected ?? "";
             PipeEnableUnconnectedMappingCheckbox.IsChecked = config.PipeMapParameters?.EnableMapping ?? false;
 
+            var autoConnect = config.AutoConnectEndPrep ?? new AutoConnectEndPrepConfig();
+            AutoConnectEndPrepCheckBox.IsChecked = autoConnect.Enabled;
+            AutoConnectEndPrepThresholdTextBox.Text = autoConnect.ThresholdMillimetres.ToString(CultureInfo.CurrentCulture);
+
             // Changed by Jhay: both DN bands are always populated, including
             // when an older configuration file has no band properties.
             FabricationConfig fabrication =
@@ -1185,6 +1189,19 @@ namespace ParallelSystemsPlugin.UI.Dialogs
                 {
                     EnableLegacyFittingsEndPrep = EnableLegacyFittingsEndPrepCheckBox.IsChecked == true,
                     EndPrepDefaultsVersion = Configs.AppConfig.CurrentConfig.EndPrepDefaultsVersion
+                };
+
+                bool enableAutoConnect = AutoConnectEndPrepCheckBox.IsChecked == true;
+                bool validGap = double.TryParse(AutoConnectEndPrepThresholdTextBox.Text, NumberStyles.Float,
+                    CultureInfo.CurrentCulture, out double gapMillimetres) &&
+                    AutoConnectEndPrepConfig.IsValidThreshold(gapMillimetres);
+                if (enableAutoConnect && !validGap)
+                    throw new InvalidOperationException("Enter a positive maximum connector gap in millimetres for Auto Connect End Prep.");
+
+                newConfig.AutoConnectEndPrep = new AutoConnectEndPrepConfig
+                {
+                    Enabled = enableAutoConnect,
+                    ThresholdMillimetres = validGap ? gapMillimetres : AutoConnectEndPrepConfig.DefaultThresholdMillimetres
                 };
 
                 // ===== Pipe =====

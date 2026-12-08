@@ -197,6 +197,7 @@ namespace ParallelSystemPlugin.Commands
                 win.Dispatcher.Invoke(() => { }, System.Windows.Threading.DispatcherPriority.Render);
                 win.Dispatcher.Invoke(() => { }, System.Windows.Threading.DispatcherPriority.Background);
 
+                var proximity = EndPrepProximity.Create(doc, activeView.Id, config.AutoConnectEndPrep);
 
                 using (var tx = new Transaction(doc, "Map Pipe End Prep"))
                 {
@@ -209,8 +210,8 @@ namespace ParallelSystemPlugin.Commands
 
                         List<Element> neighbors = null;
                         var ordered = target.IsBranch
-                            ? MapBranch(doc, target.Element, pipeConfig, unconnected, nameCache, cmCache, out neighbors)
-                            : MapPipe(doc, target.Element, nameCache, cmCache);
+                            ? MapBranch(doc, target.Element, pipeConfig, unconnected, nameCache, cmCache, proximity, out neighbors)
+                            : MapPipe(doc, target.Element, nameCache, cmCache, proximity);
 
                         WriteTextMapping(target.Element, end1, ordered.c1Out ?? unconnected);
                         WriteTextMapping(target.Element, end2, ordered.c2Out ?? unconnected);
@@ -282,18 +283,19 @@ namespace ParallelSystemPlugin.Commands
 
         private static (string c1Out, string c2Out, string prepOut) MapPipe(
             Document doc, Element pipe, Dictionary<ElementId, string> nameCache,
-            Dictionary<ElementId, ConnectorManager> cmCache)
+            Dictionary<ElementId, ConnectorManager> cmCache, EndPrepProximity proximity)
         {
-            var pair = GetConnectedNames(doc, pipe, nameCache, cmCache);
+            var pair = GetConnectedNames(doc, pipe, nameCache, cmCache, proximity);
             return AlphabeticalReorder(pair.c1Name, pair.c2Name, pair.c1Element, pair.c2Element);
         }
 
         private static (string c1Out, string c2Out, string prepOut) MapBranch(
             Document doc, Element branch, MapParameters config, string unconnected,
             Dictionary<ElementId, string> nameCache, Dictionary<ElementId, ConnectorManager> cmCache,
-            out List<Element> neighbors)
+            EndPrepProximity proximity, out List<Element> neighbors)
         {
-            neighbors = MapFittingsCommand.GetConnectedMainEnds(branch, cmCache, owner => IsIgnoredConnection(owner, nameCache));
+            neighbors = MapFittingsCommand.GetConnectedMainEnds(branch, cmCache,
+                owner => IsIgnoredConnection(owner, nameCache), proximity);
             Element first = neighbors.Count > 0 ? neighbors[0] : null;
             Element second = neighbors.Count > 1 ? neighbors[1] : null;
             string name1 = first == null ? unconnected : Elements.GetBestName(doc, first, nameCache);
@@ -875,7 +877,8 @@ namespace ParallelSystemPlugin.Commands
             Document doc,
             Element pipe,
             Dictionary<ElementId, string> nameCache,
-            Dictionary<ElementId, ConnectorManager> cmCache)
+            Dictionary<ElementId, ConnectorManager> cmCache,
+            EndPrepProximity proximity)
         {
             string startName = "Unconnected";
             string endName = "Unconnected";
@@ -897,6 +900,9 @@ namespace ParallelSystemPlugin.Commands
             {
                 foreach (Connector aref in conn.AllRefs)
                 {
+                    if (proximity != null && aref.ConnectorType == ConnectorType.Logical)
+                        continue;
+
                     Element owner = aref.Owner;
                     if (owner == null || owner.Id == pipe.Id) continue;
 
@@ -919,6 +925,39 @@ namespace ParallelSystemPlugin.Commands
                     {
                         c2Element = finalOwner;
                         endName = compName; 
+                    }
+                }
+            }
+
+            if (proximity != null && (c1Element == null || c2Element == null))
+            {
+                long pipeId = RevitApiCompatibility.GetElementIdValue(pipe.Id);
+                foreach (Connector conn in cm.Connectors)
+                {
+                    Element candidate = proximity.GetNeighbor(conn);
+                    if (candidate == null)
+                        continue;
+
+                    bool atStart = c1Element == null && conn.Origin.IsAlmostEqualTo(startPt);
+                    bool atEnd = c2Element == null && conn.Origin.IsAlmostEqualTo(endPt);
+                    if (!atStart && !atEnd)
+                        continue;
+
+                    var finalOwner = GetValidConnectedElement(doc, candidate, pipe, nameCache, cmCache,
+                        new HashSet<long> { pipeId });
+                    if (finalOwner == null)
+                        continue;
+
+                    string name = Elements.GetBestName(doc, finalOwner, nameCache);
+                    if (atStart)
+                    {
+                        c1Element = finalOwner;
+                        startName = name;
+                    }
+                    else
+                    {
+                        c2Element = finalOwner;
+                        endName = name;
                     }
                 }
             }
