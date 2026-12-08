@@ -10,6 +10,7 @@ namespace ParallelSystemsPlugin.Models.Configs
     public class ApplicationConfig
     {
         public MapParameters PipeMapParameters { get; set; }
+        public AutoConnectEndPrepConfig AutoConnectEndPrep { get; set; } = new AutoConnectEndPrepConfig();
         public List<IgnoreComponent> PipeIgnoreComponents { get; set; } 
         public List<EndPrep> PipeEndPreps { get; set; }
         public MapParameters FittingsMapParameters { get; set; }

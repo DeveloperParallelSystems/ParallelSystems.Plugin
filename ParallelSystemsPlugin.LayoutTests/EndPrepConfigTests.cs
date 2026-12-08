@@ -59,6 +59,8 @@ internal static class EndPrepConfigTests
 
         VerifySharedRulesMigration();
         VerifyTubeRuleMigration();
+        VerifyAutoConnectSettingsAndMatching();
+        VerifyBranchSurfaceMatching();
         Console.WriteLine("PASS: End-prep defaults, legacy settings upgrade, and configuration round trip.");
     }
 
@@ -118,6 +120,63 @@ internal static class EndPrepConfigTests
         Require(config.PipeEndPreps.Count == 1 && HasRule(config.PipeEndPreps, "tube cap", "SC") &&
             config.FittingsEndPreps.Count == 1 && HasRule(config.FittingsEndPreps, "TUBE", "PE"),
             "Upgrade must remove the exact TUBE-to-SC rule from both tables and preserve custom rules.");
+    }
+
+    private static void VerifyAutoConnectSettingsAndMatching()
+    {
+        var config = JsonConvert.DeserializeObject<ApplicationConfig>("{}");
+        Require(config.AutoConnectEndPrep.Enabled && config.AutoConnectEndPrep.ThresholdMillimetres == 3,
+            "Configurations without Auto Connect settings must default to enabled at 3 mm.");
+        config.AutoConnectEndPrep.Enabled = false;
+        config.AutoConnectEndPrep.ThresholdMillimetres = 2.5;
+        var reloaded = JsonConvert.DeserializeObject<ApplicationConfig>(JsonConvert.SerializeObject(config));
+        Require(!reloaded.AutoConnectEndPrep.Enabled && reloaded.AutoConnectEndPrep.ThresholdMillimetres == 2.5,
+            "A saved opt-out and custom connector gap must survive a configuration round trip.");
+        Require(!AutoConnectEndPrepConfig.IsValidThreshold(0) &&
+            !AutoConnectEndPrepConfig.IsValidThreshold(-1) &&
+            !AutoConnectEndPrepConfig.IsValidThreshold(double.NaN) &&
+            !AutoConnectEndPrepConfig.IsValidThreshold(double.PositiveInfinity),
+            "Gap validation must reject non-positive and non-finite values.");
+
+        Require(EndPrepGapMatcher.Match(new[]
+            {
+                (1L, -1.0, 0.0, 0.0), (2L, 2.0, 0.0, 0.0),
+                (3L, 20.0, 0.0, 0.0), (4L, 20.0, 0.0, 3.01),
+                (5L, 30.0, 0.0, 0.0), (5L, 31.0, 0.0, 0.0),
+                (6L, 40.0, 0.0, 0.0), (7L, 42.0, 0.0, 0.0), (8L, 43.0, 0.0, 0.0)
+            }, 3).SequenceEqual(new[] { 1, 0, -1, -1, -1, -1, -1, 8, 7 }),
+            "Matching must honor the threshold in 3D and reserve each port for its reciprocal nearest port on another element.");
+        Require(EndPrepGapMatcher.Match(new[]
+            {
+                (1L, 0.0, 0.0, 0.0), (2L, -2.0, 0.0, 0.0), (3L, 2.0, 0.0, 0.0)
+            }, 3).All(match => match == -1),
+            "Equidistant candidates must remain unmatched.");
+    }
+
+    private static void VerifyBranchSurfaceMatching()
+    {
+        // Live branch 2004503 relative to header 2004492, in millimetres.
+        var start = (0.0, -46.0, 0.0);
+        var end = (0.0, 55.0, 0.0);
+        Require(EndPrepPipeSurfaceMatcher.IsMatch((0, 0, 101.974146389), (0, 0, -1), start, end, 102, 3),
+            "The live branch must match the header surface despite its connected pipe ends.");
+        Require(EndPrepPipeSurfaceMatcher.IsMatch((0, 0, 105), (0, 0, -1), start, end, 102, 3),
+            "The configured surface tolerance must be inclusive.");
+        Require(!EndPrepPipeSurfaceMatcher.IsMatch((0, 0, 105.01), (0, 0, -1), start, end, 102, 3) &&
+            !EndPrepPipeSurfaceMatcher.IsMatch((0, 0, 98.99), (0, 0, -1), start, end, 102, 3),
+            "Excessive clearance and excessive penetration must remain unmatched.");
+        Require(!EndPrepPipeSurfaceMatcher.IsMatch((0, 56, 102), (0, 0, -1), start, end, 102, 3) &&
+            !EndPrepPipeSurfaceMatcher.IsMatch((0, -46, 102), (0, 0, -1), start, end, 102, 3),
+            "A branch beyond the pipe or at its end plane must not match the side surface.");
+        Require(!EndPrepPipeSurfaceMatcher.IsMatch((0, 0, 102), (0, 0, 1), start, end, 102, 3) &&
+            !EndPrepPipeSurfaceMatcher.IsMatch((0, 0, 102), (1, 0, 0), start, end, 102, 3) &&
+            !EndPrepPipeSurfaceMatcher.IsMatch((0, 0, 102), (0, 1, 0), start, end, 102, 3),
+            "Outward, tangential, and pipe-parallel connectors must not match.");
+        Require(EndPrepPipeSurfaceMatcher.IsMatch((0, 0, 102), (0, 1, -1), start, end, 102, 3),
+            "An inclined branch pointing into the header must match.");
+        Require(!EndPrepPipeSurfaceMatcher.IsMatch((0, 0, 102), (0, 0, 0), start, end, 102, 3) &&
+            !EndPrepPipeSurfaceMatcher.IsMatch((0, 0, 102), (0, 0, -1), start, start, 102, 3),
+            "Degenerate geometry must not match.");
     }
 
     private static void Require(bool condition, string message)
