@@ -1185,6 +1185,21 @@ namespace ParallelSystemsPlugin.UI.Dialogs
         {
             try
             {
+                var editableGrids = new[]
+                {
+                    PipeIgnoreComponentsGrid, PipeEndPrepGrid, FittingsIgnoredComponentsGrid,
+                    AllowdMapFittingsElementsGrid, FittingsEndPrepGrid, SystemAbbreviationGrid,
+                    ElementsGrid
+                };
+                foreach (var grid in editableGrids)
+                {
+                    if (!grid.CommitEdit(DataGridEditingUnit.Cell, true) ||
+                        !grid.CommitEdit(DataGridEditingUnit.Row, true))
+                    {
+                        throw new InvalidOperationException("Correct the invalid table entry before saving.");
+                    }
+                }
+
                 var newConfig = new ApplicationConfig
                 {
                     EnableLegacyFittingsEndPrep = EnableLegacyFittingsEndPrepCheckBox.IsChecked == true,
@@ -1363,20 +1378,19 @@ namespace ParallelSystemsPlugin.UI.Dialogs
                 newConfig.ToolsConfig.RenamingConfig = new RenamingConfig();
                 newConfig.ToolsConfig.RenamingConfig.CsvPath = ImportExportCsvPath.Text;
 
-                newConfig.ToolsConfig.PipeFilterConfig.MaxPipeColor = ToRgbColor(MaxColor);
-                newConfig.ToolsConfig.PipeFilterConfig.LongPipeColor = ToRgbColor(LongColor);
-                newConfig.ToolsConfig.PipeFilterConfig.ShortPipeColor = ToRgbColor(ShortColor);
-
-                newConfig.ToolsConfig.EndPrepFilterConfigs = EndPrepFilters.ToList();
+                var pipeFilterConfig = newConfig.ToolsConfig.PipeFilterConfig;
+                pipeFilterConfig.MaxPipeColor = ToRgbColor(MaxColor);
+                pipeFilterConfig.LongPipeColor = ToRgbColor(LongColor);
+                pipeFilterConfig.ShortPipeColor = ToRgbColor(ShortColor);
+                pipeFilterConfig.MaxPipeLength = ReadPipeFilterLength(MaxLengthTextBox.Text, "Max Length");
+                pipeFilterConfig.LongPipeLength = ReadPipeFilterLength(PipeTooLongTextbox.Text, "Too Long");
+                pipeFilterConfig.ShortPipeLength = ReadPipeFilterLength(PipeTooShortTextbox.Text, "Too Short");
 
                 var endPrepFilters = Helpers.EndPrepFilter.GetFilterConfigurations(newConfig.PipeEndPreps
                     .Select(rule => rule.Value).Where(value => !string.IsNullOrWhiteSpace(value)).Distinct().ToList());
 
-                endPrepFilters = Helpers.EndPrepFilter.MatchMethod(endPrepFilters, newConfig.ToolsConfig.EndPrepFilterConfigs);
-
-                EndPrepFilters = new ObservableCollection<EndPrepFilterConfig>(endPrepFilters ?? new List<EndPrepFilterConfig>());
-
-                EndPrepFilterGrid.ItemsSource = EndPrepFilters;
+                newConfig.ToolsConfig.EndPrepFilterConfigs =
+                    Helpers.EndPrepFilter.MatchMethod(endPrepFilters, EndPrepFilters.ToList());
 
                 newConfig.ToolsConfig.SheetCheckAndBomCheckConfig.FilterContains = FilterContains.Text;
                 newConfig.ToolsConfig.SheetCheckAndBomCheckConfig.ExcludeText = ExcludeText.Text;
@@ -1456,6 +1470,15 @@ namespace ParallelSystemsPlugin.UI.Dialogs
                 return v;
 
             return defaultValue;
+        }
+
+        private static double ReadPipeFilterLength(string text, string label)
+        {
+            double length = ParseDoubleOrDefault(text, double.NaN);
+            if (double.IsNaN(length) || double.IsInfinity(length) || length < 0)
+                throw new InvalidOperationException($"Enter a valid non-negative pipe length for {label}.");
+
+            return length;
         }
 
         #endregion
