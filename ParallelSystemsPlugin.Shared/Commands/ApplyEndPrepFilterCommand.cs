@@ -1,16 +1,11 @@
-using System;
 using System.Collections.Generic;
 using System.Linq;
-using System.Text;
-using System.Threading.Tasks;
-using System.Windows.Markup;
 using Autodesk.Revit.Attributes;
 using Autodesk.Revit.DB;
 using Autodesk.Revit.UI;
 using ParallelSystemPlugin.UI;
 using ParallelSystemsPlugin;
 using ParallelSystemsPlugin.Compatibility;
-using ParallelSystemsPlugin.Models.Configs;
 
 namespace ParallelSystemPlugin.Commands
 {
@@ -31,6 +26,12 @@ namespace ParallelSystemPlugin.Commands
             UIDocument uiDoc = commandData.Application.ActiveUIDocument;
             Document doc = uiDoc.Document;
             View view = doc.ActiveView;
+
+            if (!view.AreGraphicsOverridesAllowed())
+            {
+                AppDialog.Warn("Apply End Prep Filter", "Open a model view that supports visibility and graphics overrides.");
+                return Result.Cancelled;
+            }
 
             UIApplication uiapp = commandData.Application;
 
@@ -54,64 +55,39 @@ namespace ParallelSystemPlugin.Commands
                     new ElementId(BuiltInCategory.OST_PipeFitting)
                 };
 
+                var coloredFilters = new List<(ElementId, Color)>();
+                var existingFilterIds = view.GetFilters();
                 foreach (var filter in filters)
                 {
-                    // CreateFilter(doc, view, filter, pipeEndPrepParamId);
-                    var filterElement = GetOrCreateFilter(doc, filter.Name, categories, CreateEqualsRule(filter.Values, pipeEndPrepParamId));
+                    var filterElement = GetOrCreateFilter(doc, filter.Name, categories,
+                        CreateEqualsRule(filter.Values, pipeEndPrepParamId));
 
-                    // Skip if color is white
-                    if (filter.Color.Red == 255 &&
-                        filter.Color.Green == 255 &&
-                        filter.Color.Blue == 255)
+                    var color = filter.Color;
+                    if (color.Red == 255 && color.Green == 255 && color.Blue == 255)
                     {
+                        if (existingFilterIds.Contains(filterElement.Id))
+                        {
+                            view.SetIsFilterEnabled(filterElement.Id, false);
+                        }
+
                         continue;
                     }
 
-
-                    ApplyFilterToView(
-                        view,
-                        filterElement.Id,
-                        new Color(filter.Color.Red, filter.Color.Green, filter.Color.Blue),
-                        doc);
+                    coloredFilters.Add((filterElement.Id, new Color(color.Red, color.Green, color.Blue)));
                 }
 
-                trans.Commit();
+                CheckFilterGraphics.Apply(view, coloredFilters);
+
+                if (trans.Commit() != TransactionStatus.Committed)
+                {
+                    return Result.Cancelled;
+                }
             }
 
             AppDialog.Info(uiapp, "End Prep Filter", "End Prep filters created");
 
             return Result.Succeeded;
         }
-
-        private FillPatternElement GetSolidFillPattern(Document doc)
-        {
-            return new FilteredElementCollector(doc)
-                .OfClass(typeof(FillPatternElement))
-                .Cast<FillPatternElement>()
-                .FirstOrDefault(x => x.GetFillPattern().IsSolidFill);
-        }
-
-        private void ApplyFilterToView(View view, ElementId filterId, Color color, Document doc)
-        {
-            if (view.GetFilters().Contains(filterId))
-            {
-                view.RemoveFilter(filterId);
-            }
-
-            view.AddFilter(filterId);
-            //// Ensure filter is enabled
-            //view.SetFilterVisibility(filterId, true);
-
-            FillPatternElement solidFill = GetSolidFillPattern(doc);
-
-            OverrideGraphicSettings ogs = new OverrideGraphicSettings();
-
-            ogs.SetSurfaceForegroundPatternId(solidFill.Id);
-            ogs.SetSurfaceForegroundPatternColor(color);
-
-            view.SetFilterOverrides(filterId, ogs);
-        }
-
 
         private ElementId GetPipeEndPrepParameterId(Document doc)
         {

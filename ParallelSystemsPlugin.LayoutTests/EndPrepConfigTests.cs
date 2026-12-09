@@ -7,6 +7,10 @@ internal static class EndPrepConfigTests
     public static void Run()
     {
         var defaults = Config.GetDefaultConfig();
+        var colors = defaults.ToolsConfig.EndPrepFilterConfigs.Select(filter => filter.Color).ToList();
+        Require(colors.Count == 10 && colors.Distinct().Count() == colors.Count &&
+            !colors.Contains(new RgbColor(255, 255, 255)),
+            "A fresh configuration must populate all ten end-prep filters with distinct, non-white colors.");
         Require(!defaults.EnableLegacyFittingsEndPrep, "The legacy fittings workflow must be opt-in.");
         Require(HasRule(defaults.PipeEndPreps, "branch", "SC"), "The shared rules must map branch connections by default.");
         Require(defaults.PipeMapParameters.HeaderND == "Header ND", "Header ND must have a default destination.");

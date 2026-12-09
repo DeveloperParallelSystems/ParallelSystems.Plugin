@@ -56,6 +56,7 @@
     <Compile Include="$(MSBuildThisFileDirectory)Commands\ApplyEndPrepFilterCommand.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)Commands\ApplyPipeFilterCommand.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)Commands\BOMCheckCommand.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)Commands\CheckFilterGraphics.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)Commands\ClearEndPrepFilterCommand.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)Commands\ClearFittingsCommand.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)Commands\ClearHeaderNDCommand.cs" />

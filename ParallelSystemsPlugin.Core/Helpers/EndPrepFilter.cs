@@ -15,6 +15,21 @@ namespace ParallelSystemsPlugin.Helpers
             return AppConfig.CurrentConfig.ToolsConfig.EndPrepFilterConfigs;
         }
 
+        private static readonly Dictionary<string, (byte Red, byte Green, byte Blue)> DefaultColors =
+            new Dictionary<string, (byte Red, byte Green, byte Blue)>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["BE-BE"] = (46, 125, 50),
+                ["BE-PE"] = (192, 119, 0),
+                ["BE-RG"] = (67, 160, 71),
+                ["BE-SC"] = (216, 27, 96),
+                ["PE-PE"] = (124, 179, 66),
+                ["PE-RG"] = (57, 73, 171),
+                ["PE-SC"] = (0, 137, 123),
+                ["RG-RG"] = (109, 76, 65),
+                ["RG-SC"] = (0, 151, 167),
+                ["SC-SC"] = (229, 57, 53)
+            };
+
         public static List<EndPrepFilterConfig> GetFilterConfigurations(List<string> input)
         {
             var result = new List<EndPrepFilterConfig>();
@@ -41,7 +56,7 @@ namespace ParallelSystemsPlugin.Helpers
                     {
                         Name = $"EP-{values.First()}", // disregarded
                         Values = values,
-                        Color = new RgbColor(255,255,255) // optional helper
+                        Color = GetDefaultColor(values)
                     });
                 }
             }
@@ -81,13 +96,15 @@ namespace ParallelSystemsPlugin.Helpers
             return result;
         }
 
-        private static RgbColor GenerateColor(int i, int j)
+        private static RgbColor GetDefaultColor(List<string> values)
         {
-            return new RgbColor(
-                (byte)((i * 70) % 256),
-                (byte)((j * 120) % 256),
-                (byte)(((i + j) * 50) % 256)
-            );
+            foreach (var value in values)
+            {
+                if (DefaultColors.TryGetValue(value, out var color))
+                    return new RgbColor(color.Red, color.Green, color.Blue);
+            }
+
+            return new RgbColor(255, 255, 255);
         }
     }
 }

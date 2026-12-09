@@ -69,35 +69,12 @@ namespace ParallelSystemPlugin.Commands
                 var longPipeColor = pipeFilterConfig.LongPipeColor;
                 var shortPipeColor = pipeFilterConfig.ShortPipeColor;
 
-                var pipeFilterIds = new[] { maxFilter.Id, longFilter.Id, shortFilter.Id };
-                var existingFilterIds = activeView.GetOrderedFilters();
-                var otherFilters = existingFilterIds
-                    .Where(id => !pipeFilterIds.Contains(id))
-                    .Select(id => (
-                        Id: id,
-                        Overrides: activeView.GetFilterOverrides(id),
-                        Visible: activeView.GetFilterVisibility(id),
-                        Enabled: activeView.GetIsFilterEnabled(id)))
-                    .ToList();
-
-                // Revit appends new filters. Add the pipe checks first so their colors take priority.
-                foreach (ElementId id in existingFilterIds)
+                CheckFilterGraphics.Apply(activeView, new List<(ElementId, Color)>
                 {
-                    activeView.RemoveFilter(id);
-                }
-
-                var solidFillId = GetSolidFillPattern(doc)?.Id;
-                ApplyFilterToView(activeView, maxFilter.Id, new Color(maxPipeColor.R, maxPipeColor.G, maxPipeColor.B), solidFillId);
-                ApplyFilterToView(activeView, longFilter.Id, new Color(longPipeColor.R, longPipeColor.G, longPipeColor.B), solidFillId);
-                ApplyFilterToView(activeView, shortFilter.Id, new Color(shortPipeColor.R, shortPipeColor.G, shortPipeColor.B), solidFillId);
-
-                foreach (var filter in otherFilters)
-                {
-                    activeView.AddFilter(filter.Id);
-                    activeView.SetFilterOverrides(filter.Id, filter.Overrides);
-                    activeView.SetFilterVisibility(filter.Id, filter.Visible);
-                    activeView.SetIsFilterEnabled(filter.Id, filter.Enabled);
-                }
+                    (maxFilter.Id, new Color(maxPipeColor.R, maxPipeColor.G, maxPipeColor.B)),
+                    (longFilter.Id, new Color(longPipeColor.R, longPipeColor.G, longPipeColor.B)),
+                    (shortFilter.Id, new Color(shortPipeColor.R, shortPipeColor.G, shortPipeColor.B))
+                });
 
                 if (t.Commit() != TransactionStatus.Committed)
                 {
@@ -144,38 +121,6 @@ namespace ParallelSystemPlugin.Commands
             filter.SetElementFilter(ruleFilter);
 
             return filter;
-        }
-
-        private FillPatternElement GetSolidFillPattern(Document doc)
-        {
-            return new FilteredElementCollector(doc)
-                .OfClass(typeof(FillPatternElement))
-                .Cast<FillPatternElement>()
-                .FirstOrDefault(x => x.GetFillPattern().IsSolidFill &&
-                                     x.GetFillPattern().Target == FillPatternTarget.Drafting);
-        }
-
-        // ------------------------------------------------
-        // Apply Filter to View with Graphics
-        // ------------------------------------------------
-        private void ApplyFilterToView(View view, ElementId filterId, Color color, ElementId solidFillId)
-        {
-            view.AddFilter(filterId);
-            view.SetIsFilterEnabled(filterId, true);
-
-            OverrideGraphicSettings ogs = new OverrideGraphicSettings();
-            ogs.SetProjectionLineColor(color);
-            ogs.SetCutLineColor(color);
-
-            if (solidFillId != null)
-            {
-                ogs.SetSurfaceForegroundPatternId(solidFillId);
-                ogs.SetSurfaceForegroundPatternColor(color);
-                ogs.SetCutForegroundPatternId(solidFillId);
-                ogs.SetCutForegroundPatternColor(color);
-            }
-
-            view.SetFilterOverrides(filterId, ogs);
         }
 
         // ------------------------------------------------
