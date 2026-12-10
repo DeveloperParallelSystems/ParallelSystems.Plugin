@@ -739,7 +739,9 @@
                   Content="BOM-CUT LIST REPORT"/>
                                     <CheckBox x:Name="ChkBomFittingReport" FontSize="15" Margin="5"
                   Content="BOM-FITTING REPORT"/>
-                                    <CheckBox x:Name="ChkBomLoadingReport" FontSize="15" Margin="5"
+                                    <CheckBox x:Name="ChkBomBranchReport" FontSize="15" Margin="5"
+                  Content="BOM-BRANCH REPORT"/>
+                                            <CheckBox x:Name="ChkBomLoadingReport" FontSize="15" Margin="5"
                   Content="BOM-LOADING REPORT"/>
                                     <CheckBox x:Name="ChkBomPipeReport" FontSize="15" Margin="5"
                   Content="BOM-PIPE REPORT"/>

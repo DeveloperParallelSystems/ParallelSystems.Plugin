@@ -292,6 +292,7 @@ namespace ParallelSystemsPlugin.UI.Dialogs
             ChkBomAssemblyRegister.IsChecked = config.Procurement.BomAssemblyRegister;
             ChkBomCutList.IsChecked = config.Procurement.BomCutList;
             ChkBomFittingReport.IsChecked = config.Procurement.BomFittingReport;
+            ChkBomBranchReport.IsChecked = config.Procurement.BomBranchReport;
             ChkIncludeWeld.IsChecked = config.Procurement.IncludeWeld;
             ChkBomLoadingReport.IsChecked = config.Procurement.BomLoadingReport;
             ChkBomPipeReport.IsChecked = config.Procurement.BomPipeReport;
@@ -1335,6 +1336,7 @@ namespace ParallelSystemsPlugin.UI.Dialogs
                 newConfig.Procurement.BomAssemblyRegister = ChkBomAssemblyRegister.IsChecked == true;
                 newConfig.Procurement.BomCutList = ChkBomCutList.IsChecked == true;
                 newConfig.Procurement.BomFittingReport = ChkBomFittingReport.IsChecked == true;
+                newConfig.Procurement.BomBranchReport = ChkBomBranchReport.IsChecked == true;
                 bool includeWeld = ChkIncludeWeld.IsChecked == true;
                 newConfig.Procurement.IncludeWeld = includeWeld;
                 newConfig.Procurement.IncludeWeldInFittingReport = includeWeld;

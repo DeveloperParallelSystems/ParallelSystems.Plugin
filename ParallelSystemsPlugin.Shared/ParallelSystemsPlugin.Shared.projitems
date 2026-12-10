@@ -23,6 +23,7 @@
     <Compile Include="$(MSBuildThisFileDirectory)Commands\ReconnectCommand.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)Commands\RunAssemblyDuplicationDiagnosticCommand.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)Commands\DuplicateAssembliesCommand.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)reports\procurement\BomBranchReport.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)Timesheets\AutomaticContextResolver.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)Timesheets\EvidenceAccumulator.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)Timesheets\LocalOutboxClient.cs" />

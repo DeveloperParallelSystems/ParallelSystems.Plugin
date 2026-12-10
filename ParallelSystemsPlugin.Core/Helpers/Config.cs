@@ -355,6 +355,7 @@ namespace ParallelSystemsPlugin.Helpers
                     BomAssemblyRegister = true,
                     BomCutList = true,
                     BomFittingReport = true,
+                    BomBranchReport = true,
                     IncludeWeld = false,
                     IncludeWeldInFittingReport = false,
                     BomLoadingReport = true,

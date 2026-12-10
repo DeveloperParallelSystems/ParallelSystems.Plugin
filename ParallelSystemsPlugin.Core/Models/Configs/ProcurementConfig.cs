@@ -23,6 +23,7 @@ namespace ParallelSystemsPlugin.Models.Configs
         public bool BomAssemblyRegister { get; set; } = true;
         public bool BomCutList { get; set; } = true;
         public bool BomFittingReport { get; set; } = true;
+        public bool BomBranchReport { get; set; } = true;
         private bool? includeWeld;
         public bool IncludeWeld
         {
