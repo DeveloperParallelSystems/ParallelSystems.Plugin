@@ -1,0 +1,158 @@
+# AutoSheet marker preparation
+
+Layout now sets each candidate drawing scale, prepares the original markers and
+commits their crop changes before measuring footprints or placing viewports.
+The outer transaction group still makes the whole operation one Undo action;
+failed fit attempts and previews roll back marker edits as well as placements.
+
+The original assembly-sheet convention mirrors Front once and preserves Left.
+The correction is recorded on the Front marker using Extensible Storage. A
+repeat Layout or save/reopen preserves that correction. Undo also restores the
+record. This is correction history, not detection of the rendered head position.
+For a marker already mirrored manually or by the old implementation, select
+the dialog's **Front marker was already mirrored** option on its first run with
+this version. Leave it unchecked on the restored original sheet 292.
+
+Both source crops are shortened against their visible content at every candidate
+scale, before crossing tails are extended and before fitting. The minimum crop
+width is 20 paper mm, without a percentage floor inherited from an oversized
+previous crop. Optional crop shortening rolls back if source content changes.
+Detached, manually adjusted 2D marker grips may not follow source crop changes;
+actual marker bounds remain part of fitting and visual review is still required.
+Manual mirroring after a recorded correction is not detected by the record.
+
+Plan Detail reserves at least 3 paper mm between the model bounds and both
+original marker graphics (including symbol overhang), as well as their cut lines.
+Placement targets 3.1 mm to allow 0.1 mm numerical settling without reducing the
+3 mm minimum. Bounds are remeasured after crop shortening and checked after
+transaction commits and final placement. This clearance rule does not apply to
+the hidden X marker in Elevation Left or other view graphics.
+
+The hidden Plan Detail/X marker in Elevation Left is prepared on every attempt,
+before Plan Detail markers and viewport fitting. Its existing target remains
+30 paper mm above the assembly, with hidden/category visibility preserved. The
+origin fallback accepts the already-corrected height at both supported scales
+so repeated runs and scale changes do not reject it as outside the assembly
+neighborhood. Verify it using Reveal Hidden Elements after the first run, a
+repeat run, and a change between 1:20 and 1:25; it must remain hidden normally.
+
+## Revit 2025 checks
+
+Build with deployment disabled, then load the new add-in after restarting Revit.
+Use a disposable copy of the restored original sheet
+`ATSYD3-B310-HL-RR01-TCSF-292`.
+
+1. Run Layout at 1:25 with the legacy-mirror option unchecked. Confirm Front is
+   mirrored, Left is preserved, and source content remains visible. Confirm
+   marker heads and crossing tails visually, including any detached 2D grips.
+2. Run again at 1:25; Front must not flip back and marker lengths must not grow.
+3. Switch to 1:20 and back to 1:25; confirm content, tails and paper clearances
+   remain valid and the fit uses the prepared marker footprints.
+4. Undo to the original sheet and rerun; correction must apply again. Save and
+   reopen a corrected sheet, rerun, and confirm no second mirror.
+5. On a separately restored sheet, mirror Front manually, select the legacy
+   option and run. Confirm it is preserved on this and subsequent runs.
+6. Test `Run(sheet, scale, preview: true)` and an impossible fit. Confirm marker
+   correction history, crop sizes, scales and viewport locations all roll back.
+7. Test oversized source crops with model and annotation content near the ends;
+   shortening must preserve that content and subsequent runs must remain stable.
+
+The console AutoSheet tests exercise packing and collision detection; they do
+not validate Revit marker graphics or Extensible Storage transaction behavior.
+
+## Dock: Fix Markers and Labels
+
+The dock repair action uses checked sheets only. It sets both Title on Sheet and
+the view name to Plan Detail, Elevation Left, Elevation Front and 3D Ortho,
+removing numeric suffixes such as Elevation Left8. Ambiguous or missing views,
+or view names rejected by Revit, fail that sheet without applying partial repairs.
+
+It reuses marker preparation at the existing Plan Detail scale and hidden X
+preparation at the existing Elevation Left scale. It preserves hidden/category
+visibility, all four scales, visible content IDs, drawing bounds on the sheet,
+other title anchors and title line lengths. Crop-induced projection shifts are
+compensated before anchoring only the Plan Detail label. Each successful sheet
+is one Undo action; a failed sheet rolls back while the batch continues.
+
+In Revit, check the following on disposable sheets:
+
+1. Give all four views numeric suffixes and incorrect Title on Sheet values.
+   Check two sheets, leaving another unchecked. Run Fix Markers and Labels and
+   verify the four displayed titles and view names, and that the unchecked sheet
+   is untouched. Repeat the repair to confirm already-correct names are accepted.
+2. Record scales, model positions on the sheet, non-Plan title anchors and title
+   line lengths beforehand. Verify they are preserved, including when the four
+   views have different scales. Confirm the Plan title sits below the marker
+   tails with the same anchor rule as AutoSheet.
+3. Inspect Plan Detail marker gaps/tails and the hidden X in Elevation Left using
+   Reveal Hidden Elements. Run again and after save/reopen; correction must not
+   mirror Front a second time. As with Layout's default, unrecorded Front markers
+   are assumed to be in their original assembly-sheet state.
+4. Include a sheet with missing or ambiguous targets, a pinned marker, or a
+   read-only incorrect title. Verify it reports failure, retains its original
+   state, and does not prevent other selected sheets from completing.
+5. Undo a successful repair and verify labels, marker/crop changes and correction
+   history are restored together. Confirm Layout Sheets still performs its
+   existing full layout operation.
+
+These are host integration checks; the console tests cannot exercise the Revit
+API, modeless dock events or the resulting rendered drawings.
+
+## Sheet 2253 far-clip regression (2026-12-03)
+
+A rollback diagnostic on `ATSYD3-B420-HL-RR02-TCSR-2253` reproduced the reported
+Elevation Left11 content failure immediately after aligning its Plan marker.
+The source section moved 2.853808467946294 feet toward the viewer while its far
+clip offset stayed at 18.806779834773494 feet. That shifted the far clipping
+plane and removed pipe fitting IDs 12455572 (flange) and 12455576 (weld) from the
+visible set. Increasing the offset by the signed section-origin displacement
+restored both IDs and allowed marker preparation to complete.
+
+Marker alignment now preserves the original model-space far clipping plane
+when far clipping is enabled. Existing content-ID checks remain strict and
+report separate added/removed model and annotation IDs on failure. The repair
+also relies on transaction commit for regeneration before final validation,
+and accepts an already-correct hidden marker at the view's existing scale,
+including 1:50.
+
+The updated service was loaded in a separate diagnostic assembly and the full
+repair ran twice on sheet 2253 inside a rollback group. Both runs passed the
+service's drawing-bound, title-anchor, scale and visible-content checks. Names
+were canonical, Plan/Front/Left retained 1:50, and 3D retained 1:35. The final
+validation reported successful rollback and restoration of its baseline content,
+names and scales (Live Session run f03cd583-ef02-408d-a1c1-f933e3746af2).
+
+## Sheet 2247 near-clip regression (2026-12-03)
+
+The reported loss of 17 model IDs and three annotations in Elevation Left5 was
+reproduced immediately after marker alignment. Its crop had a nonzero near
+boundary (Max.Z = -3.9370078740157055 feet). Moving the marker 2.88713119575655
+feet into the view preserved the far plane but moved the near plane through the
+assembly. Setting the near crop depth to -1.049876678259153 feet held that plane
+in its original model-space position and restored every missing ID. Marker
+preparation then passed, and this single-transaction diagnostic fully restored
+its baseline on rollback.
+
+Alignment now records the near crop plane in model coordinates and transforms
+it into the moved source crop before setting Max.Z. It verifies that Revit
+retained that plane; strict model/annotation and sheet-position checks remain.
+The complete repair passed twice on 2247 in the live session. However, an outer
+Dynamo transaction-group rollback reported success while retaining those full
+repair changes. Do not rely on that diagnostic approach as a preview sandbox.
+The reusable InspectMarkerRepair.py therefore runs marker preparation only in
+one transaction, rolls it back, and compares the resulting state to its baseline.
+
+## Sheet 2245 verification (2026-12-03)
+
+On `ATSYD3-B420-HL-RR01-TCSF-2245`, the running older plugin moved Elevation
+Left3's origin from X=197.23436764376183 to X=200.49867369882512 feet while
+leaving CropBox.Max.Z at -3.9370078740157624 feet. All measurable model content
+and annotations disappeared, causing the generic "No measurable drawing
+content" error. This is the same near-plane issue addressed for sheet 2247.
+
+Using the updated standalone diagnostic assembly, both MoveHiddenPlanCut and
+PrepareMarkers passed on 2245. The single-transaction diagnostic reported
+transactionRolledBack=true and restored=true, including names, scales, crop
+bounds, origins, and visible model/annotation IDs. No further algorithm change
+was needed. The loaded plugin must be replaced with the updated build and Revit
+restarted before the dock uses the near-plane fix.

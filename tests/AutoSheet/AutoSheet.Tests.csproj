@@ -1,0 +1,10 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../../ParallelSystemsPlugin.Shared/AutoSheet/LayoutGeometry.cs" Link="LayoutGeometry.cs" />
+    <None Update="sheet292.json" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+</Project>

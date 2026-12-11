@@ -13,6 +13,13 @@
   </ItemGroup>
   <ItemGroup>
     <Compile Include="$(MSBuildThisFileDirectory)App.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)AutoSheet\LayoutGeometry.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)AutoSheet\AutoSheetListDock.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)AutoSheet\SheetLayoutService.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)AutoSheet\SheetLayoutMarkers.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)Commands\AutoSheetLayoutCommand.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)Commands\ShowAutoSheetListCommand.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)UI\AutoSheetMenu.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)Helpers\ProductLifecycle.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)Helpers\LegacyUpdaterBootstrap.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)Helpers\UpdateDiscardCloseScope.cs" />

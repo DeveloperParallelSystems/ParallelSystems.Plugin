@@ -1,0 +1,333 @@
+#if REVIT2024_OR_GREATER
+using Autodesk.Revit.DB;
+using Autodesk.Revit.DB.ExtensibleStorage;
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using static ParallelSystemsPlugin.AutoSheet.LayoutGeometry;
+
+namespace ParallelSystemsPlugin.AutoSheet
+{
+    public sealed partial class SheetLayoutService
+    {
+        private double CutCoordinate(Marker marker)
+        {
+            var plan = targets["plan"].View;
+            var normal = marker.Source.ViewDirection.Normalize();
+            var along = marker.Vertical ? plan.RightDirection.Normalize() : plan.UpDirection.Normalize();
+            var across = marker.Vertical ? plan.UpDirection.Normalize() : plan.RightDirection.Normalize();
+            double denominator = normal.DotProduct(along);
+            if (Math.Abs(denominator) < .999 || Math.Abs(normal.DotProduct(across)) > .001)
+                throw new InvalidOperationException(marker.Source.Name + " is not axis-aligned in Plan Detail.");
+            return (marker.Source.Origin - plan.Origin).DotProduct(normal) / denominator;
+        }
+        private (double tail, double head, bool minimumSide) TailExtent(Marker marker)
+        {
+            var plan = targets["plan"].View;
+            var box = marker.Source.CropBox ?? throw new InvalidOperationException("Source section has no crop.");
+            var direction = marker.Vertical ? plan.UpDirection : plan.RightDirection;
+            double a = (box.Transform.OfPoint(new XYZ(box.Min.X, 0, 0)) - plan.Origin).DotProduct(direction);
+            double b = (box.Transform.OfPoint(new XYZ(box.Max.X, 0, 0)) - plan.Origin).DotProduct(direction);
+            return (Math.Min(a, b), Math.Max(a, b), a < b);
+        }
+        private void EnsureContent(View source, HashSet<long> models, HashSet<long> annotations)
+        {
+            ModelBounds(source, out var after);
+            var afterAnnotations = AnnotationIds(source);
+            if (!models.SetEquals(after) || !annotations.SetEquals(afterAnnotations))
+                throw new InvalidOperationException(source.Name + " visible content changed. "
+                    + $"Model IDs removed: [{string.Join(", ", models.Except(after))}]; added: [{string.Join(", ", after.Except(models))}]. "
+                    + $"Annotation IDs removed: [{string.Join(", ", annotations.Except(afterAnnotations))}]; added: [{string.Join(", ", afterAnnotations.Except(annotations))}]. "
+                    + "The operation was rejected.");
+        }
+        // Stored on the original marker so save/reopen, Undo, preview and failed
+        // scale trials all keep the correction and its bookkeeping together.
+        // Unrecorded markers use the original, unmirrored assembly-sheet baseline.
+        private static readonly Guid FrontCorrectionSchemaId = new Guid("8b31f32a-280a-4e73-8341-fb82a6433790");
+        private static Schema FrontCorrectionSchema()
+        {
+            var schema = Schema.Lookup(FrontCorrectionSchemaId);
+            if (schema != null) return schema;
+            var builder = new SchemaBuilder(FrontCorrectionSchemaId);
+            builder.SetSchemaName("ParallelSystemsFrontMarkerCorrection");
+            builder.AddSimpleField("Applied", typeof(bool));
+            return builder.Finish();
+        }
+        private bool FrontCorrectionApplied(Marker marker)
+        {
+            var schema = FrontCorrectionSchema();
+            var entity = marker.Element.GetEntity(schema);
+            return entity.IsValid() && entity.Get<bool>(schema.GetField("Applied"));
+        }
+        private double PlanMarkerEdge(Marker marker)
+        {
+            var plan = targets["plan"].View;
+            var bounds = Bounds(marker.Element.get_BoundingBox(plan), plan)
+                ?? throw new InvalidOperationException(marker.Source.Name + " has no measurable marker bounds in Plan Detail.");
+            return marker.Vertical ? bounds.X1 : bounds.Y1;
+        }
+        private void AlignPlanMarker(Marker marker, int scale)
+        {
+            var plan = targets["plan"].View;
+            var geometry = ModelBounds(plan, out _);
+            double edge = marker.Vertical ? geometry.X0 : geometry.Y0;
+            double cut = CutCoordinate(marker);
+            double target = PlanMarkerTargetCut(edge, PlanMarkerEdge(marker), cut, scale);
+            double delta = target - cut;
+            if (Math.Abs(delta) > Mm(165 * scale))
+                throw new InvalidOperationException(marker.Source.Name + " marker move exceeds 165 paper mm.");
+            if (Math.Abs(delta) > Mm(PlanMarkerToleranceMm * .5 * scale))
+            {
+                // Moving a source section also moves its clipping planes. Keep
+                // both planes fixed in model space, including a nonzero near
+                // crop offset, so the marker move cannot cut through content.
+                var source = marker.Source;
+                var origin = source.Origin;
+                var direction = source.ViewDirection.Normalize();
+                var originalCrop = source.CropBox
+                    ?? throw new InvalidOperationException(source.Name + " has no source crop.");
+                var nearPlanePoint = originalCrop.Transform.OfPoint(new XYZ(0, 0, originalCrop.Max.Z));
+                var clipping = source.get_Parameter(BuiltInParameter.VIEWER_BOUND_FAR_CLIPPING);
+                var farOffset = source.get_Parameter(BuiltInParameter.VIEWER_BOUND_OFFSET_FAR);
+                bool preserveFarClip = clipping != null && clipping.AsInteger() != 0;
+                double depth = preserveFarClip && farOffset != null ? farOffset.AsDouble() : 0;
+                ElementTransformUtils.MoveElement(doc, marker.Element.Id,
+                    (marker.Vertical ? plan.RightDirection : plan.UpDirection).Normalize() * delta);
+                doc.Regenerate();
+                if (preserveFarClip)
+                {
+                    double shift = (source.Origin - origin).DotProduct(direction);
+                    if (Math.Abs(shift) > 1e-9)
+                    {
+                        double correctedDepth = depth + shift;
+                        if (farOffset == null || farOffset.IsReadOnly || correctedDepth <= 0 || !farOffset.Set(correctedDepth))
+                            throw new InvalidOperationException(source.Name + " far clipping plane could not be preserved while moving its marker.");
+                        doc.Regenerate();
+                        if (Math.Abs(farOffset.AsDouble() - correctedDepth) > 1e-7)
+                            throw new InvalidOperationException(source.Name + " far clip offset did not retain its original model-space plane.");
+                    }
+                }
+                var crop = source.CropBox;
+                double nearZ = crop.Transform.Inverse.OfPoint(nearPlanePoint).Z;
+                if (Math.Abs(crop.Max.Z - nearZ) > 1e-9)
+                {
+                    if (nearZ <= crop.Min.Z)
+                        throw new InvalidOperationException(source.Name + " near clipping plane would cross its far plane.");
+                    crop.Max = new XYZ(crop.Max.X, crop.Max.Y, nearZ);
+                    source.CropBox = crop;
+                    doc.Regenerate();
+                    var actualCrop = source.CropBox;
+                    var actualNear = actualCrop.Transform.OfPoint(new XYZ(0, 0, actualCrop.Max.Z));
+                    if (Math.Abs((actualNear - nearPlanePoint).DotProduct(direction)) > 1e-7)
+                        throw new InvalidOperationException(source.Name + " near clipping plane could not be preserved while moving its marker.");
+                }
+            }
+        }
+        private void PrepareMarkers(int scale, bool frontAlreadyMirrored)
+        {
+            var plan = targets["plan"].View;
+            var references = new HashSet<long>(plan.GetReferenceSections().Select(Id));
+            var front = markers.Single(m => !m.Vertical);
+            if (!FrontCorrectionApplied(front))
+            {
+                // A legacy/manual correction has no persisted record. The ribbon
+                // lets the user adopt that state without guessing from camera vectors.
+                if (!frontAlreadyMirrored)
+                {
+                    ModelBounds(front.Source, out var frontModels);
+                    var frontAnnotations = AnnotationIds(front.Source);
+                    if (!ElementTransformUtils.CanMirrorElement(doc, front.Element.Id))
+                        throw new InvalidOperationException("The original Front marker cannot be mirrored.");
+                    var bb = front.Element.get_BoundingBox(plan) ?? throw new InvalidOperationException("Front marker has no bounds.");
+                    var center = bb.Transform.OfPoint((bb.Min + bb.Max) * .5);
+                    var n = plan.ViewDirection.Normalize();
+                    var pivot = center - n * (center - plan.Origin).DotProduct(n);
+                    ElementTransformUtils.MirrorElements(doc, new List<ElementId> { front.Element.Id },
+                        Plane.CreateByNormalAndOrigin(plan.RightDirection.Normalize(), pivot), false);
+                    doc.Regenerate();
+                    EnsureContent(front.Source, frontModels, frontAnnotations);
+                }
+                var schema = FrontCorrectionSchema();
+                var entity = new Entity(schema);
+                entity.Set(schema.GetField("Applied"), true);
+                front.Element.SetEntity(entity);
+            }
+            foreach (var m in markers)
+            {
+                ModelBounds(m.Source, out var ids);
+                var annotations = AnnotationIds(m.Source);
+                AlignPlanMarker(m, scale);
+                EnsureContent(m.Source, ids, annotations);
+                // Recompute at the trial scale even on an already arranged sheet.
+                // Otherwise old crop widths/tail extensions inflate the fit bounds.
+                TryTrimCrop(m.Source, scale, ids, annotations);
+                // Cropping can change the measured symbol bounds. Settle the gap
+                // before computing the crossing-tail extents and sheet footprint.
+                AlignPlanMarker(m, scale);
+                EnsureContent(m.Source, ids, annotations);
+            }
+            foreach (var m in markers.OrderBy(m => m.Vertical))
+            {
+                var cross = markers.Single(other => other.Vertical != m.Vertical);
+                double goal = CutCoordinate(cross) - Mm(8 * scale);
+                var before = TailExtent(m);
+                double extension = Math.Max(0, before.tail - goal);
+                if (extension <= Mm(scale)) continue;
+                if (extension > Mm(105 * scale)) throw new InvalidOperationException("Tail extension exceeds 105 paper mm.");
+                ModelBounds(m.Source, out var ids);
+                var annotations = AnnotationIds(m.Source);
+                var box = m.Source.CropBox;
+                if (before.minimumSide) box.Min = new XYZ(box.Min.X - extension, box.Min.Y, box.Min.Z);
+                else box.Max = new XYZ(box.Max.X + extension, box.Max.Y, box.Max.Z);
+                m.Source.CropBox = box; doc.Regenerate();
+                if (Math.Abs(TailExtent(m).head - before.head) > Mm(.1 * scale))
+                    throw new InvalidOperationException("Tail extension moved the opposite section crop endpoint.");
+                EnsureContent(m.Source, ids, annotations);
+            }
+            if (!references.SetEquals(plan.GetReferenceSections().Select(Id)))
+                throw new InvalidOperationException("The original reference section list changed.");
+            VerifyMarkers(scale);
+        }
+        private void VerifyMarkers(int scale)
+        {
+            if (!FrontCorrectionApplied(markers.Single(m => !m.Vertical)))
+                throw new InvalidOperationException("Front marker correction was not applied.");
+            var plan = targets["plan"].View;
+            var geom = ModelBounds(plan, out _);
+            foreach (var m in markers)
+            {
+                if (doc.GetElement(m.Element.Id) == null || doc.GetElement(m.Source.Id) == null || m.Element.IsHidden(plan))
+                    throw new InvalidOperationException("An original marker or its source view was lost or hidden.");
+                double modelEdge = m.Vertical ? geom.X0 : geom.Y0;
+                double nearest = Math.Max(CutCoordinate(m), PlanMarkerEdge(m));
+                if (modelEdge - nearest < Mm(PlanMarkerGapMm * scale) - 1e-7)
+                    throw new InvalidOperationException(m.Source.Name + $" marker graphics are less than {PlanMarkerGapMm} paper mm from Plan Detail geometry.");
+                var cross = markers.Single(other => other.Vertical != m.Vertical);
+                if (TailExtent(m).tail > CutCoordinate(cross) - Mm(7 * scale))
+                    throw new InvalidOperationException("Original section crop tails do not extend past their crossing.");
+            }
+        }
+
+        private void TryTrimCrop(View source, int scale, HashSet<long> models, HashSet<long> annotations)
+        {
+            var box = source.CropBox;
+            var inverse = box.Transform.Inverse;
+            var values = new List<double>();
+            foreach (var e in Visible(source))
+            {
+                if (e.Category == null || (e.Category.CategoryType != CategoryType.Model && e.Category.CategoryType != CategoryType.Annotation)) continue;
+                if (e.IsHidden(source)) continue;
+                var bb = e.get_BoundingBox(source);
+                if (bb != null) values.AddRange(Corners(bb).Select(p => inverse.OfPoint(p).X));
+            }
+            if (values.Count == 0) throw new InvalidOperationException("Cannot measure source crop content.");
+            double lo = Math.Max(box.Min.X, values.Min() - Mm(5 * scale));
+            double hi = Math.Min(box.Max.X, values.Max() + Mm(5 * scale));
+            if (hi <= lo) throw new InvalidOperationException("Visible source content has invalid crop extents.");
+            double width = box.Max.X - box.Min.X;
+            // Content bounds and the paper minimum determine the length, not a
+            // fraction of the previous (possibly excessively long) crop width.
+            double minimum = Mm(20 * scale);
+            if (hi - lo < minimum)
+            {
+                double center = (lo + hi) / 2;
+                lo = Math.Max(box.Min.X, center - minimum / 2);
+                hi = Math.Min(box.Max.X, center + minimum / 2);
+                lo = Math.Max(box.Min.X, hi - minimum); hi = Math.Min(box.Max.X, lo + minimum);
+            }
+            if (hi - lo >= width - Mm(.5 * scale)) return;
+            using (var sub = new SubTransaction(doc))
+            {
+                sub.Start();
+                try
+                {
+                    box.Min = new XYZ(lo, box.Min.Y, box.Min.Z); box.Max = new XYZ(hi, box.Max.Y, box.Max.Z);
+                    source.CropBox = box; doc.Regenerate(); EnsureContent(source, models, annotations);
+                    if (source.CropBox.Max.X - source.CropBox.Min.X >= width - Mm(.5 * scale))
+                        throw new InvalidOperationException("Revit ignored crop trim.");
+                    if (sub.Commit() != TransactionStatus.Committed) throw new InvalidOperationException("Crop trim did not commit.");
+                }
+                catch
+                {
+                    // Optional source crop shortening must never remove source content.
+                    if (sub.GetStatus() == TransactionStatus.Started && sub.RollBack() != TransactionStatus.RolledBack) throw;
+                }
+            }
+            doc.Regenerate();
+        }
+
+        private void MoveHiddenPlanCut(int scale)
+        {
+            var plan = targets["plan"].View; var left = targets["left"].View;
+            if (!(plan is ViewSection)) return;
+            var assembly = doc.GetElement(plan.AssociatedAssemblyInstanceId) as AssemblyInstance
+                ?? throw new InvalidOperationException("Plan Detail has no assembly for full-sheet preparation.");
+            var points = new List<XYZ>();
+            foreach (var id in assembly.GetMemberIds())
+            {
+                var e = doc.GetElement(id);
+                if (e?.Category?.CategoryType != CategoryType.Model) continue;
+                var bb = e.get_BoundingBox(null) ?? throw new InvalidOperationException("Assembly member bounds are missing.");
+                points.AddRange(Corners(bb).Select(p => p - left.Origin));
+            }
+            if (points.Count == 0) throw new InvalidOperationException("Assembly has no measurable geometry.");
+            double bottom = points.Min(p => p.DotProduct(left.UpDirection)), top = points.Max(p => p.DotProduct(left.UpDirection));
+            double x0 = points.Min(p => p.DotProduct(left.RightDirection)), x1 = points.Max(p => p.DotProduct(left.RightDirection));
+            bool Matches(Element e, bool paired)
+            {
+                if (!MarkerCategory(e)) return false;
+                var linked = LinkedView(e);
+                if (linked != ElementId.InvalidElementId && linked != plan.Id) return false;
+                bool name = string.Equals(e.Name, plan.Name, StringComparison.OrdinalIgnoreCase) || string.Equals(e.Name, "X", StringComparison.OrdinalIgnoreCase);
+                bool hidden = e.IsHidden(left) || left.GetCategoryHidden(e.Category.Id);
+                var b = Bounds(e.get_BoundingBox(left), left);
+                double pad = Math.Max(Mm(500), (top - bottom) * .5);
+                bool near = b != null && b.X >= x0 - pad && b.X <= x1 + pad && b.Y >= bottom - pad && b.Y <= top + pad;
+                bool horizontal = near && b.Width > b.Height;
+                if (paired) return name || linked == plan.Id || (hidden && horizontal &&
+                    new[] { "section", "detail", "marker", "viewer" }.Any(s => e.Name.ToLowerInvariant().Contains(s)) &&
+                    !e.Name.StartsWith("elevation ", StringComparison.OrdinalIgnoreCase));
+                if (linked == plan.Id) return hidden || near || b == null;
+                return name && ((hidden && (near || b == null)) || horizontal);
+            }
+            Element marker = doc.GetElement(new ElementId(Id(plan.Id) - 1));
+            if (!Matches(marker, true))
+            {
+                var candidates = new FilteredElementCollector(doc).WhereElementIsNotElementType().Where(e => Matches(e, false)).ToList();
+                var linked = candidates.Where(e => LinkedView(e) == plan.Id).ToList();
+                var named = candidates.Where(e => string.Equals(e.Name, plan.Name, StringComparison.OrdinalIgnoreCase)).ToList();
+                var eligible = linked.Count > 0 ? linked : named.Count > 0 ? named : candidates;
+                if (eligible.Count != 1) throw new InvalidOperationException("Cannot uniquely identify the hidden Plan Detail/X section marker.");
+                marker = eligible[0];
+            }
+            if (marker.Pinned) throw new InvalidOperationException("Hidden Plan Detail marker is pinned.");
+            bool wasHidden = marker.IsHidden(left), categoryHidden = left.GetCategoryHidden(marker.Category.Id);
+            var before = Bounds(marker.get_BoundingBox(left), left);
+            double y = before?.Y ?? (plan.Origin - left.Origin).DotProduct(left.UpDirection);
+            double vicinity = Math.Max(Mm(500), (top - bottom) * .5);
+            double target = top + Mm(30 * scale), delta = target - y;
+            // A previously corrected marker may be 750 model mm above the
+            // assembly at 1:25, outside the original 500 mm discovery vicinity.
+            // Also accept the supported scales' target band for scale changes.
+            bool atLayoutHeight = Math.Abs(y - target) <= Mm(.8 * scale)
+                || (y >= top + Mm(30 * 20) - Mm(.8 * 25)
+                    && y <= top + Mm(30 * 25) + Mm(.8 * 25));
+            if (before == null && !atLayoutHeight && (y < bottom - vicinity || y > top + vicinity))
+                throw new InvalidOperationException("Unmeasurable X graphic; Plan Detail origin is outside the assembly neighborhood.");
+            if (Math.Abs(delta) > Mm(180 * scale)) throw new InvalidOperationException("Hidden X marker move exceeds 180 paper mm.");
+            ModelBounds(plan, out var modelIds); var annotationIds = AnnotationIds(plan);
+            if (Math.Abs(delta) > Mm(.8 * scale))
+            {
+                ElementTransformUtils.MoveElement(doc, marker.Id, left.UpDirection.Normalize() * delta); doc.Regenerate();
+            }
+            double after = before == null ? (plan.Origin - left.Origin).DotProduct(left.UpDirection)
+                : (Bounds(marker.get_BoundingBox(left), left) ?? throw new InvalidOperationException("Lost hidden marker bounds.")).Y;
+            if (Math.Abs(after - target) > Mm(.8 * scale) || marker.IsHidden(left) != wasHidden || left.GetCategoryHidden(marker.Category.Id) != categoryHidden)
+                throw new InvalidOperationException("Hidden X marker position or visibility could not be preserved.");
+            ModelBounds(plan, out var nowIds);
+            if (!modelIds.IsSubsetOf(nowIds) || !annotationIds.IsSubsetOf(AnnotationIds(plan)))
+                throw new InvalidOperationException("Moving the hidden X cut removed visible Plan Detail content.");
+        }
+    }
+}
+#endif

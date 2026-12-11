@@ -1,0 +1,508 @@
+#if REVIT2024_OR_GREATER
+using Autodesk.Revit.DB;
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using static ParallelSystemsPlugin.AutoSheet.LayoutGeometry;
+
+namespace ParallelSystemsPlugin.AutoSheet
+{
+    public sealed class SheetLayoutResult
+    {
+        public string SheetNumber { get; internal set; }
+        public int Scale { get; internal set; }
+        public double LoweredMillimetres { get; internal set; }
+        public bool PreparedFreshSheet { get; internal set; }
+        public bool Committed { get; internal set; }
+        public List<string> Attempts { get; } = new List<string>();
+    }
+
+    /// <summary>Native port of Home.dyn's accepted original-marker layout workflow.</summary>
+    public sealed partial class SheetLayoutService
+    {
+        private readonly Document doc;
+        private ViewSheet sheet;
+        private Dictionary<string, Target> targets;
+        private List<Marker> markers;
+        private LayoutRect page;
+        private List<LayoutPart> obstacles;
+        private double labelGap;
+        private sealed class Target
+        {
+            internal View View;
+            internal Viewport Port;
+        }
+        private sealed class Marker
+        {
+            internal View Source;
+            internal Element Element;
+            internal bool Vertical;
+        }
+        public SheetLayoutService(Document document) { doc = document ?? throw new ArgumentNullException(nameof(document)); }
+
+        // preview performs the same committed transactions inside an outer rollback group.
+        // It is used by integration QA; the ribbon calls the same method with preview=false.
+        public SheetLayoutResult Run(ViewSheet activeSheet, int? requestedScale = null, bool preview = false,
+            bool frontAlreadyMirrored = false)
+        {
+            if (doc.IsReadOnly || doc.IsModifiable) throw new InvalidOperationException("The project must be editable with no active transaction.");
+            if (activeSheet == null || !activeSheet.Document.Equals(doc) || activeSheet.IsPlaceholder)
+                throw new InvalidOperationException("Open an assembly sheet before running Layout.");
+            if (requestedScale.HasValue && requestedScale != 20 && requestedScale != 25)
+                throw new ArgumentOutOfRangeException(nameof(requestedScale), "Choose 1:20 or 1:25.");
+            sheet = activeSheet;
+            targets = DiscoverTargets();
+            markers = DiscoverMarkers();
+            page = new LayoutRect(sheet.Outline.Min.U, sheet.Outline.Min.V, sheet.Outline.Max.U, sheet.Outline.Max.V);
+            // EditFamily must happen before starting a document transaction.
+            obstacles = ReadObstacles();
+            var result = new SheetLayoutResult { SheetNumber = sheet.SheetNumber };
+            // Retain the explicitly accepted sheet-specific preference from Home.dyn.
+            int[] scales = requestedScale.HasValue ? new[] { requestedScale.Value }
+                : sheet.SheetNumber == "ATSYD3-B310-HL-RR01-TCSF-292" ? new[] { 25 } : new[] { 20, 25 };
+            foreach (int scale in scales)
+            foreach (double gap in new[] { 5.0, 3.0, 2.0 })
+            {
+                labelGap = gap;
+                using (var group = new TransactionGroup(doc, "AutoSheet Layout"))
+                {
+                    group.Start();
+                    try
+                    {
+                        using (var transaction = NewTransaction("Prepare section markers at drawing scale"))
+                        {
+                            foreach (var t in targets.Values) t.View.Scale = scale;
+                            doc.Regenerate();
+                            // The hidden Plan Detail/X marker in Elevation Left is
+                            // required preparation, even when the first fit succeeds.
+                            MoveHiddenPlanCut(scale);
+                            PrepareMarkers(scale, frontAlreadyMirrored);
+                            Commit(transaction);
+                        }
+                        // Finish the marker/crop transaction before measuring the
+                        // view footprints. Revit can settle projections at commit.
+                        using (var transaction = NewTransaction("Fit prepared views to sheet"))
+                        {
+                            doc.Regenerate();
+                            VerifyMarkers(scale);
+                            ReanchorTitles();
+                            PlaceViews();
+                            Commit(transaction);
+                        }
+                        // Revit can shift projections when a source crop transaction commits.
+                        using (var transaction = NewTransaction("Settle layout and reserve dimensioning space"))
+                        {
+                            doc.Regenerate();
+                            ReanchorTitles();
+                            PlaceViews();
+                            result.LoweredMillimetres = LowerForDimensions();
+                            Commit(transaction);
+                        }
+                        ValidateCurrent();
+                        VerifyMarkers(scale);
+                        if (preview)
+                        {
+                            if (group.RollBack() != TransactionStatus.RolledBack) throw new InvalidOperationException("Preview rollback failed.");
+                        }
+                        else if (group.Assimilate() != TransactionStatus.Committed)
+                            throw new InvalidOperationException("Revit did not commit the layout group.");
+                        result.Scale = scale; result.PreparedFreshSheet = true; result.Committed = !preview;
+                        return result;
+                    }
+                    catch (Exception error)
+                    {
+                        if (group.GetStatus() == TransactionStatus.Started && group.RollBack() != TransactionStatus.RolledBack)
+                            throw new InvalidOperationException("Layout rollback failed. Stop and inspect the project.", error);
+                        result.Attempts.Add($"1:{scale}, title gap {gap} mm: {error.Message}");
+                    }
+                }
+            }
+            throw new InvalidOperationException("No safe layout was found at the requested readable scales. No changes were applied.\n\n"
+                + string.Join("\n", result.Attempts.Distinct()));
+        }
+
+        // Repair annotations without running the layout solver or changing scales.
+        public void FixMarkersAndLabels(ViewSheet activeSheet)
+        {
+            if (doc.IsReadOnly || doc.IsModifiable) throw new InvalidOperationException("The project must be editable with no active transaction.");
+            if (activeSheet == null || !activeSheet.Document.Equals(doc) || activeSheet.IsPlaceholder)
+                throw new InvalidOperationException("Select an assembly sheet before fixing markers and labels.");
+            sheet = activeSheet;
+            targets = DiscoverTargets(true);
+            markers = DiscoverMarkers();
+            var positions = targets.ToDictionary(p => p.Key, p => ModelOnSheet(p.Value));
+            var labels = targets.ToDictionary(p => p.Key, p => Label(p.Value.Port));
+            var scales = targets.ToDictionary(p => p.Key, p => p.Value.View.Scale);
+            var modelIds = targets.ToDictionary(p => p.Key, p =>
+            {
+                ModelBounds(p.Value.View, out var ids);
+                return ids;
+            });
+            var annotationIds = targets.ToDictionary(p => p.Key, p => AnnotationIds(p.Value.View));
+            using (var group = new TransactionGroup(doc, "Fix Markers and Labels"))
+            {
+                group.Start();
+                try
+                {
+                    using (var transaction = NewTransaction("Fix section markers"))
+                    {
+                        MoveHiddenPlanCut(scales["left"]);
+                        PrepareMarkers(scales["plan"], false);
+                        Commit(transaction);
+                    }
+                    using (var transaction = NewTransaction("Fix sheet labels and preserve drawing positions"))
+                    {
+                        doc.Regenerate();
+                        var titles = new Dictionary<string, string> { { "plan", "Plan Detail" },
+                            { "left", "Elevation Left" }, { "front", "Elevation Front" }, { "iso", "3D Ortho" } };
+                        foreach (var pair in targets)
+                        {
+                            var target = pair.Value;
+                            var before = positions[pair.Key];
+                            var after = ModelOnSheet(target);
+                            target.Port.SetBoxCenter(target.Port.GetBoxCenter() + new XYZ(before.X - after.X, before.Y - after.Y, 0));
+                            var title = target.View.get_Parameter(BuiltInParameter.VIEW_DESCRIPTION);
+                            if (title == null || (title.AsString() != titles[pair.Key] &&
+                                (title.IsReadOnly || !title.Set(titles[pair.Key]))))
+                                throw new InvalidOperationException(target.View.Name + " title on sheet could not be updated.");
+                            if (target.View.Name != titles[pair.Key])
+                                target.View.Name = titles[pair.Key];
+                        }
+                        doc.Regenerate();
+                        // Preserve the other titles' sheet anchors, including any crop-induced shift.
+                        foreach (var pair in targets.Where(p => p.Key != "plan"))
+                        {
+                            var before = labels[pair.Key];
+                            var after = Label(pair.Value.Port);
+                            if (before == null || after == null) continue;
+                            var offset = pair.Value.Port.LabelOffset;
+                            pair.Value.Port.LabelOffset = offset + new XYZ(before.X0 - after.X0, before.Y1 - after.Y1, 0);
+                        }
+                        ReanchorTitles(true);
+                        Commit(transaction);
+                    }
+                    VerifyMarkers(scales["plan"]);
+                    foreach (var pair in targets)
+                    {
+                        EnsureContent(pair.Value.View, modelIds[pair.Key], annotationIds[pair.Key]);
+                        var before = positions[pair.Key];
+                        var after = ModelOnSheet(pair.Value);
+                        if (pair.Value.View.Scale != scales[pair.Key] ||
+                            Math.Abs(before.X0 - after.X0) > Mm(.1) || Math.Abs(before.X1 - after.X1) > Mm(.1) ||
+                            Math.Abs(before.Y0 - after.Y0) > Mm(.1) || Math.Abs(before.Y1 - after.Y1) > Mm(.1))
+                            throw new InvalidOperationException(pair.Value.View.Name + " geometry position changed; repairs were rolled back.");
+                        if (pair.Key != "plan" && labels[pair.Key] != null)
+                        {
+                            var title = Label(pair.Value.Port);
+                            if (title == null || Math.Abs(title.X0 - labels[pair.Key].X0) > Mm(.1) ||
+                                Math.Abs(title.Y1 - labels[pair.Key].Y1) > Mm(.1))
+                                throw new InvalidOperationException(pair.Value.View.Name + " title position changed; repairs were rolled back.");
+                        }
+                    }
+                    if (group.Assimilate() != TransactionStatus.Committed)
+                        throw new InvalidOperationException("Revit did not commit the repairs.");
+                }
+                catch
+                {
+                    if (group.GetStatus() == TransactionStatus.Started && group.RollBack() != TransactionStatus.RolledBack)
+                        throw new InvalidOperationException("Repair rollback failed. Stop and inspect the project.");
+                    throw;
+                }
+            }
+        }
+
+        private Transaction NewTransaction(string name)
+        {
+            var t = new Transaction(doc, name);
+            t.Start();
+            // Resolve warnings normally, but never leave a pending interactive failure dialog.
+            t.SetFailureHandlingOptions(t.GetFailureHandlingOptions().SetFailuresPreprocessor(new LayoutFailures()).SetClearAfterRollback(true));
+            return t;
+        }
+        private sealed class LayoutFailures : IFailuresPreprocessor
+        {
+            public FailureProcessingResult PreprocessFailures(FailuresAccessor accessor)
+            {
+                foreach (var failure in accessor.GetFailureMessages())
+                {
+                    if (failure.GetSeverity() == FailureSeverity.Warning) accessor.DeleteWarning(failure);
+                    else return FailureProcessingResult.ProceedWithRollBack;
+                }
+                return FailureProcessingResult.Continue;
+            }
+        }
+        private static void Commit(Transaction t)
+        {
+            if (t.Commit() != TransactionStatus.Committed) throw new InvalidOperationException("Revit rejected the layout transaction.");
+        }
+
+        private Dictionary<string, Target> DiscoverTargets(bool allowNumericSuffix = false)
+        {
+            var placed = sheet.GetAllViewports().Select(id => (Viewport)doc.GetElement(id))
+                .Select(vp => new Target { Port = vp, View = (View)doc.GetElement(vp.ViewId) }).ToList();
+            var names = new Dictionary<string, string> { { "plan", "Plan Detail" }, { "front", "Elevation Front" },
+                { "left", "Elevation Left" }, { "iso", "3D Ortho" } };
+            var found = new Dictionary<string, Target>();
+            foreach (var p in names)
+            {
+                var hits = placed.Where(t =>
+                {
+                    string name = t.View.Name.Trim();
+                    if (string.Equals(name, p.Value, StringComparison.OrdinalIgnoreCase)) return true;
+                    return allowNumericSuffix && name.StartsWith(p.Value, StringComparison.OrdinalIgnoreCase)
+                        && name.Substring(p.Value.Length).Trim().Length > 0
+                        && name.Substring(p.Value.Length).Trim().All(c => c >= '0' && c <= '9');
+                }).ToList();
+                if (hits.Count != 1) throw new InvalidOperationException($"Expected one placed view named '{p.Value}'; found {hits.Count}.");
+                var t = hits[0];
+                if (t.Port.Pinned || t.View.IsTemplate || t.Port.Rotation != ViewportRotation.None)
+                    throw new InvalidOperationException($"{p.Value} is pinned, rotated, or a template. Layout requires unrotated editable views.");
+                if (t.View is View3D three && three.IsPerspective) throw new InvalidOperationException("Use an orthographic 3D view.");
+                found.Add(p.Key, t);
+            }
+            return found;
+        }
+        private static long Id(ElementId id) => id?.Value ?? -1;
+        private static bool MarkerCategory(Element e) => e != null && !(e is View) && e.Category != null &&
+            (Id(e.Category.Id) == (long)BuiltInCategory.OST_Viewers || Id(e.Category.Id) == (long)BuiltInCategory.OST_Sections ||
+             Id(e.Category.Id) == (long)BuiltInCategory.OST_ReferenceViewer);
+        private ElementId LinkedView(Element e)
+        {
+            try { return ReferenceableViewUtils.GetReferencedViewId(doc, e.Id); }
+            catch (Autodesk.Revit.Exceptions.ArgumentException) { return ElementId.InvalidElementId; }
+        }
+        private List<Marker> DiscoverMarkers()
+        {
+            var plan = targets["plan"].View;
+            var all = Visible(plan).Where(MarkerCategory).ToList();
+            var found = new List<Marker>();
+            foreach (string role in new[] { "left", "front" })
+            {
+                var source = targets[role].View;
+                if (!(source is ViewSection)) throw new InvalidOperationException(source.Name + " must be a source section/detail view.");
+                var candidates = all.Where(e => string.Equals(e.Name.Trim(), source.Name.Trim(), StringComparison.OrdinalIgnoreCase)
+                    && !e.IsHidden(plan) && e.CanBeHidden(plan) && Bounds(e.get_BoundingBox(plan), plan) != null).ToList();
+                var linked = candidates.Where(e => LinkedView(e) == source.Id).ToList();
+                var eligible = linked.Count > 0 ? linked : candidates;
+                if (eligible.Count != 1) throw new InvalidOperationException("Cannot uniquely identify the original " + source.Name + " marker in Plan Detail.");
+                if (eligible[0].Pinned) throw new InvalidOperationException(source.Name + " marker is pinned.");
+                found.Add(new Marker { Element = eligible[0], Source = source, Vertical = role == "left" });
+            }
+            return found;
+        }
+
+        private IEnumerable<Element> Visible(View view) => new FilteredElementCollector(doc, view.Id).WhereElementIsNotElementType();
+        private static IEnumerable<XYZ> Corners(BoundingBoxXYZ bb)
+        {
+            foreach (double x in new[] { bb.Min.X, bb.Max.X })
+            foreach (double y in new[] { bb.Min.Y, bb.Max.Y })
+            foreach (double z in new[] { bb.Min.Z, bb.Max.Z }) yield return bb.Transform.OfPoint(new XYZ(x, y, z));
+        }
+        private static LayoutRect Bounds(BoundingBoxXYZ bb, View view)
+        {
+            if (bb == null) return null;
+            var local = Corners(bb).Select(p => p - view.Origin).ToList();
+            return new LayoutRect(local.Min(p => p.DotProduct(view.RightDirection)), local.Min(p => p.DotProduct(view.UpDirection)),
+                local.Max(p => p.DotProduct(view.RightDirection)), local.Max(p => p.DotProduct(view.UpDirection)));
+        }
+        private LayoutRect ModelBounds(View view, out HashSet<long> ids)
+        {
+            ids = new HashSet<long>();
+            var boxes = new List<LayoutRect>();
+            foreach (var e in Visible(view).Where(e => e.Category?.CategoryType == CategoryType.Model))
+            {
+                var b = Bounds(e.get_BoundingBox(view), view);
+                if (b == null || b.Width <= 0 || b.Height <= 0) continue;
+                boxes.Add(b); ids.Add(Id(e.Id));
+            }
+            var bound = LayoutRect.Union(boxes);
+            var crop = view.CropBox;
+            if (crop != null && (bound.Width > Math.Max(5, Math.Abs(crop.Max.X - crop.Min.X) * 1.6)
+                || bound.Height > Math.Max(5, Math.Abs(crop.Max.Y - crop.Min.Y) * 1.6)))
+                throw new InvalidOperationException(view.Name + " model bounds exceed the assembly crop neighborhood.");
+            return bound;
+        }
+        private HashSet<long> AnnotationIds(View view) => new HashSet<long>(Visible(view)
+            .Where(e => e.Category?.CategoryType == CategoryType.Annotation && !e.IsHidden(view)).Select(e => Id(e.Id)));
+        private static LayoutRect OutlineRect(Outline outline)
+        {
+            if (outline == null) return null;
+            XYZ a = outline.MinimumPoint, b = outline.MaximumPoint;
+            if (new[] { a.X, a.Y, b.X, b.Y }.Any(v => double.IsNaN(v) || double.IsInfinity(v) || Math.Abs(v) > 10000)
+                || a.X >= b.X || a.Y >= b.Y) return null;
+            return new LayoutRect(a.X, a.Y, b.X, b.Y);
+        }
+        private static LayoutRect PortBounds(Viewport vp) => OutlineRect(vp.GetBoxOutline())
+            ?? throw new InvalidOperationException("Invalid viewport outline.");
+        private static LayoutRect Label(Viewport vp) => OutlineRect(vp.GetLabelOutline());
+        private static LayoutRect PortFootprint(Viewport vp)
+        {
+            var label = Label(vp);
+            return label == null ? PortBounds(vp) : LayoutRect.Union(new[] { PortBounds(vp), label });
+        }
+        private static LayoutRect Project(Target target, LayoutRect local)
+        {
+            var view = target.View;
+            var transforms = view.GetModelToProjectionTransforms();
+            if (transforms.Count != 1) throw new InvalidOperationException(view.Name + ": split crops are unsupported.");
+            var model = transforms[0].GetModelToProjectionTransform();
+            var paper = target.Port.GetProjectionToSheetTransform();
+            var points = new List<XYZ>();
+            foreach (double x in new[] { local.X0, local.X1 })
+            foreach (double y in new[] { local.Y0, local.Y1 })
+                points.Add(paper.OfPoint(model.OfPoint(view.Origin + view.RightDirection * x + view.UpDirection * y)));
+            return new LayoutRect(points.Min(p => p.X), points.Min(p => p.Y), points.Max(p => p.X), points.Max(p => p.Y));
+        }
+        private LayoutRect ModelOnSheet(Target target) => Project(target, ModelBounds(target.View, out _));
+        private LayoutDrawing ReadDrawing(Target target, bool includeTitle = true)
+        {
+            var model = ModelOnSheet(target);
+            if (!new LayoutRect(model.X, model.Y, model.X, model.Y).Fits(PortBounds(target.Port).Expand(Mm(6))))
+                throw new InvalidOperationException(target.View.Name + " model center projects outside its viewport.");
+            var parts = new List<LayoutPart> { new LayoutPart("model", model) };
+            foreach (var e in Visible(target.View))
+            {
+                if (e.Category == null || e.Category.CategoryType == CategoryType.Model || e.IsHidden(target.View)) continue;
+                var b = Bounds(e.get_BoundingBox(target.View), target.View);
+                if (b == null || b.Width <= 0 || b.Height <= 0) continue;
+                parts.Add(new LayoutPart("annotation " + Id(e.Id), Project(target, b)));
+                if (parts.Count > 80) throw new InvalidOperationException(target.View.Name + " exceeds the 80 printed-part layout limit.");
+            }
+            var label = Label(target.Port);
+            if (includeTitle && label != null) parts.Add(new LayoutPart("title", label));
+            var drawing = new LayoutDrawing { Parts = parts, X = model.X, Y = model.Y };
+            if (drawing.Bounds.Width > Mm(1500) || drawing.Bounds.Height > Mm(1500))
+                throw new InvalidOperationException(target.View.Name + " has implausibly large content bounds.");
+            return drawing;
+        }
+        private Dictionary<string, LayoutDrawing> Drawings() => targets.ToDictionary(p => p.Key, p => ReadDrawing(p.Value));
+
+        private List<LayoutPart> ReadObstacles()
+        {
+            var result = new List<LayoutPart>();
+            foreach (FamilyInstance tb in new FilteredElementCollector(doc, sheet.Id).OfCategory(BuiltInCategory.OST_TitleBlocks).WhereElementIsNotElementType())
+            {
+                var familyDoc = doc.EditFamily(tb.Symbol.Family);
+                try
+                {
+                    var lines = new List<double[]>();
+                    foreach (CurveElement e in new FilteredElementCollector(familyDoc).OfClass(typeof(CurveElement)))
+                    {
+                        var curve = e.GeometryCurve;
+                        if (curve == null || !curve.IsBound) continue;
+                        var a = tb.GetTransform().OfPoint(curve.GetEndPoint(0));
+                        var b = tb.GetTransform().OfPoint(curve.GetEndPoint(1));
+                        lines.Add(new[] { a.X, a.Y, b.X, b.Y });
+                    }
+                    result.AddRange(TableFrames(lines, page).Select(r => new LayoutPart("title-block table", r)));
+                }
+                finally { familyDoc.Close(false); }
+            }
+            var known = new HashSet<long>(targets.Values.Select(t => Id(t.Port.Id)));
+            foreach (var id in sheet.GetAllViewports().Where(id => !known.Contains(Id(id))))
+                result.Add(new LayoutPart("another viewport " + Id(id), PortFootprint((Viewport)doc.GetElement(id))));
+            var headers = new List<double>();
+            var extraCategories = new[] { BuiltInCategory.OST_GenericAnnotation, BuiltInCategory.OST_DetailComponents,
+                BuiltInCategory.OST_RasterImages, BuiltInCategory.OST_RevisionClouds }.Select(c => (long)c).ToArray();
+            foreach (var e in Visible(sheet))
+            {
+                if (e is Viewport || e.Category == null || Id(e.Category.Id) == (long)BuiltInCategory.OST_TitleBlocks) continue;
+                if (e.ViewSpecific && e.OwnerViewId != sheet.Id) continue;
+                if (!(e is ScheduleSheetInstance || e is TextNote || e is FamilyInstance) && !extraCategories.Contains(Id(e.Category.Id))) continue;
+                var bb = e.get_BoundingBox(sheet);
+                if (bb == null) continue;
+                var points = Corners(bb).ToList();
+                var r = new LayoutRect(points.Min(p => p.X), points.Min(p => p.Y), points.Max(p => p.X), points.Max(p => p.Y));
+                if (r.Width <= 0 || r.Height <= 0) continue;
+                result.Add(new LayoutPart(e.Name + " " + Id(e.Id), r));
+                if (e is TextNote text && new[] { "Mark", "Size", "Qty", "Description" }.Contains(text.Text.Trim())
+                    && r.X0 > page.X0 + page.Width * .55 && r.Y1 > page.Y1 - Mm(45)) headers.Add(r.X0);
+            }
+            if (headers.Count == 0) throw new InvalidOperationException("BOM headers were not detected. Layout requires the sheet's BOM header labels (Mark, Size, Qty or Description).");
+            double boundary = headers.Min() - Mm(10);
+            if (boundary < page.X0 + .45 * page.Width) throw new InvalidOperationException("BOM boundary is implausibly far left.");
+            result.Add(new LayoutPart("BOM clearance", new LayoutRect(boundary, page.Y1 - Mm(80), page.X1, page.Y1)));
+            return result;
+        }
+
+        private void ReanchorTitles(bool planOnly = false)
+        {
+            var titleTargets = targets.Where(p => !planOnly || p.Key == "plan").ToList();
+            foreach (var t in titleTargets.Select(p => p.Value))
+            {
+                if (Label(t.Port) == null) continue;
+                if (planOnly) continue;
+                t.Port.LabelOffset = new XYZ(0, -Mm(labelGap), 0);
+                t.Port.LabelLineLength = Math.Min(Mm(40), Math.Max(Mm(22), PortBounds(t.Port).Width * .45));
+            }
+            doc.Regenerate();
+            var desired = new Dictionary<string, double[]>();
+            foreach (var pair in titleTargets)
+            {
+                var t = pair.Value; var label = Label(t.Port);
+                if (label == null) continue;
+                if (label.Height > Mm(45)) throw new InvalidOperationException(t.View.Name + " title height exceeds 45 mm.");
+                var model = ModelOnSheet(t);
+                var drawing = ReadDrawing(t, false).Bounds;
+                double left = drawing.X0, top = drawing.Y0 - Mm(labelGap);
+                if (pair.Key == "plan")
+                {
+                    var vertical = markers.Single(m => m.Vertical);
+                    var horizontal = markers.Single(m => !m.Vertical);
+                    double lower = Math.Min(TailExtent(vertical).tail, CutCoordinate(horizontal) - Mm(10 * t.View.Scale));
+                    var geom = ModelBounds(t.View, out _);
+                    var lowerRect = Project(t, new LayoutRect(geom.X0, lower, geom.X1, geom.Y1));
+                    left = model.X0 - Mm(3); top = Math.Min(model.Y0, lowerRect.Y0) - Mm(3);
+                }
+                else if (pair.Key == "front" || pair.Key == "left") left = model.X0 - Mm(2);
+                desired.Add(pair.Key, new[] { left, top });
+                var offset = t.Port.LabelOffset;
+                t.Port.LabelOffset = new XYZ(offset.X + left - label.X0, offset.Y + top - label.Y1, 0);
+            }
+            doc.Regenerate();
+            foreach (var goal in desired)
+            {
+                var actual = Label(targets[goal.Key].Port);
+                if (actual == null || Math.Abs(actual.X0 - goal.Value[0]) > Mm(1.5) || Math.Abs(actual.Y1 - goal.Value[1]) > Mm(1.5))
+                    throw new InvalidOperationException(goal.Key + " title failed to reach its geometry anchor.");
+            }
+        }
+        private void PlaceViews()
+        {
+            var drawings = Drawings();
+            var centers = Solve(drawings, page, obstacles);
+            if (centers == null) throw new InvalidOperationException("No collision-free layout found at this scale.");
+            foreach (var p in targets)
+            {
+                var before = p.Value.Port.GetBoxCenter();
+                var goal = centers[p.Key]; var actual = drawings[p.Key];
+                p.Value.Port.SetBoxCenter(before + new XYZ(goal[0] - actual.X, goal[1] - actual.Y, 0));
+            }
+            doc.Regenerate(); ReanchorTitles(); ValidateCurrent();
+        }
+        private void ValidateCurrent()
+        {
+            var drawing = Drawings();
+            string error = Validate(drawing.ToDictionary(p => p.Key, p => p.Value.Parts), page.Expand(-Mm(2)), obstacles);
+            if (error != null) throw new InvalidOperationException(error);
+            if (Math.Abs(drawing["front"].X - drawing["plan"].X) > Mm(.75))
+                throw new InvalidOperationException("Front and Plan geometry are no longer aligned.");
+            if (drawing["front"].Y <= drawing["plan"].Y || drawing["left"].Y <= drawing["iso"].Y ||
+                drawing["left"].X <= drawing["front"].X || drawing["iso"].X <= drawing["plan"].X)
+                throw new InvalidOperationException("The required row or column ordering changed.");
+        }
+        private double LowerForDimensions()
+        {
+            var drawings = Drawings();
+            for (double mm = 15; mm >= 0; mm -= .5)
+            {
+                var moved = drawings.ToDictionary(p => p.Key, p => Translate(p.Value.Parts, 0, -Mm(mm)));
+                if (Validate(moved, page.Expand(-Mm(2)), obstacles) != null) continue;
+                foreach (var t in targets.Values) t.Port.SetBoxCenter(t.Port.GetBoxCenter() - new XYZ(0, Mm(mm), 0));
+                doc.Regenerate(); ValidateCurrent(); return mm;
+            }
+            throw new InvalidOperationException("No safe position for dimensioning clearance.");
+        }
+    }
+}
+#endif

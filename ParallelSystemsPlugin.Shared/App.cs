@@ -388,6 +388,7 @@ namespace ParallelSystemsPlugin
 
                 Helpers.BackgroundPublishRunner.Register(app);
                 splash?.SetStatus("Creating the ParallelSystems ribbon...");
+                AutoSheet.AutoSheetListDock.Register(app);
 
                 /*
                  * Ribbon creation belongs in OnStartup.
@@ -836,6 +837,8 @@ namespace ParallelSystemsPlugin
             FabricationMenu.Build(
                 fabricationPanel);
 
+            AutoSheetMenu.Build(GetOrCreatePanel(app, TabName, "AutoSheet"));
+
             RibbonPanel settingsPanel =
                 GetOrCreatePanel(
                     app,
@@ -993,6 +996,9 @@ namespace ParallelSystemsPlugin
             object sender,
             ViewActivatedEventArgs e)
         {
+            AutoSheet.AutoSheetListDock
+                .RefreshForActiveDocumentChange(e.Document);
+
             if (!_isAuthorized || !_servicesStarted)
                 return;
 
@@ -1014,6 +1020,7 @@ namespace ParallelSystemsPlugin
         public Result OnShutdown(
             UIControlledApplication app)
         {
+            AutoSheet.AutoSheetListDock.Dispose();
             _updateExitHandler?.Dispose();
             _updateExitHandler = null;
             try

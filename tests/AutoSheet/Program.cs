@@ -1,0 +1,79 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Text.Json;
+using ParallelSystemsPlugin.AutoSheet;
+using static ParallelSystemsPlugin.AutoSheet.LayoutGeometry;
+
+internal static class Program
+{
+    private static void Check(bool condition, string message)
+    {
+        if (!condition) throw new Exception(message);
+        Console.WriteLine("PASS " + message);
+    }
+    private static LayoutRect Rect(JsonElement data)
+    {
+        var v = data.EnumerateArray().Select(x => x.GetDouble()).ToArray();
+        return new LayoutRect(v[0], v[1], v[2], v[3]);
+    }
+    private static void Main()
+    {
+        var input = JsonDocument.Parse(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "sheet292.json"))).RootElement;
+        var drawings = new Dictionary<string, LayoutDrawing>();
+        foreach (var property in input.GetProperty("sparse").EnumerateObject())
+        {
+            var data = property.Value;
+            drawings.Add(property.Name, new LayoutDrawing {
+                X = data.GetProperty("center")[0].GetDouble(), Y = data.GetProperty("center")[1].GetDouble(),
+                Parts = data.GetProperty("parts").EnumerateArray().Select(p => new LayoutPart(p[0].GetString(), Rect(p[1]))).ToList()
+            });
+        }
+        var occupied = input.GetProperty("occupied").EnumerateArray().Select(p => new LayoutPart(p[0].GetString(), Rect(p[1]))).ToList();
+        var page = Rect(input.GetProperty("printable")).Expand(Mm(2));
+        var solution = Solve(drawings, page, occupied);
+        Check(solution != null, "Captured sheet 292 fits at 1:20 with the finer secondary search");
+        var placed = drawings.ToDictionary(p => p.Key, p => Translate(p.Value.Parts, solution[p.Key][0] - p.Value.X, solution[p.Key][1] - p.Value.Y));
+        Check(Validate(placed, page.Expand(-Mm(2)), occupied) == null, "All printed content clears tables, notes, other views and page edges");
+        Check(Math.Abs(solution["front"][0] - solution["plan"][0]) < 1e-8, "Front and Plan share a model center X");
+        Check(Math.Abs(solution["iso"][1] - solution["plan"][1]) > Mm(1), "3D can move independently of the Plan row");
+        // Golden centers from Home.dyn v6.18.15 on this exact captured input.
+        foreach (var expected in new Dictionary<string, double[]> {
+            { "front", new[] { 122.35, 226.43 } }, { "left", new[] { 253.69, 226.43 } },
+            { "plan", new[] { 122.35, 75.75 } }, { "iso", new[] { 243.70, 148.63 } } })
+            Check(Math.Abs(solution[expected.Key][0] * 304.8 - expected.Value[0]) < .02 &&
+                Math.Abs(solution[expected.Key][1] * 304.8 - expected.Value[1]) < .02, "Matches Dynamo center for " + expected.Key);
+        var blocked = new List<LayoutPart> { new LayoutPart("blocked page", page) };
+        Check(Solve(drawings, page, blocked) == null, "Fully blocked sheet returns no fit");
+        var oversized = drawings.ToDictionary(p => p.Key, p => p.Value);
+        oversized["iso"] = new LayoutDrawing { X = 0, Y = 0, Parts = new List<LayoutPart> { new LayoutPart("huge", page.Expand(1)) } };
+        Check(Solve(oversized, page, occupied) == null, "Oversized content cannot produce a false fit");
+        var lines = new List<double[]>();
+        void Frame(double x0, double y0, double x1, double y1) {
+            lines.Add(new[] { Mm(x0), Mm(y0), Mm(x0), Mm(y1) }); lines.Add(new[] { Mm(x1), Mm(y0), Mm(x1), Mm(y1) });
+            lines.Add(new[] { Mm(x0), Mm(y0), Mm(x1), Mm(y0) }); lines.Add(new[] { Mm(x0), Mm(y1), Mm(x1), Mm(y1) });
+        }
+        Frame(0, 0, 427, 298); Frame(331, 54, 421, 179); Frame(350, 54, 421, 179); Frame(287, 0, 421, 46);
+        var frames = TableFrames(lines, new LayoutRect(0, 0, Mm(427), Mm(298)));
+        Check(frames.Count == 2 && frames.Any(r => Math.Abs(r.Width - Mm(90)) < 1e-8), "Checklist and title table detected; border and nested columns excluded");
+        var a = new List<LayoutPart> { new LayoutPart("left arm", new LayoutRect(0, 0, 1, 4)), new LayoutPart("bottom arm", new LayoutRect(0, 0, 4, 1)) };
+        var b = new List<LayoutPart> { new LayoutPart("inside empty area", new LayoutRect(2, 2, 3, 3)) };
+        Check(!Collides(a, b, Mm(2)), "Empty space inside L-shaped marker envelopes remains usable");
+        Check(Collides(a, Translate(b, -1.5, 0), Mm(2)), "Actual marker tail collisions are rejected");
+        foreach (int scale in new[] { 20, 25 })
+        foreach (double overhangMm in new[] { -2.0, 0.0, 3.0 })
+        {
+            double modelEdge = 12, cut = 10;
+            double symbolEdge = cut + Mm(overhangMm * scale);
+            double target = PlanMarkerTargetCut(modelEdge, symbolEdge, cut, scale);
+            double movedSymbol = symbolEdge + target - cut;
+            double gapMm = (modelEdge - Math.Max(target, movedSymbol)) * 304.8 / scale;
+            Check(gapMm >= 3 && gapMm < 3.101,
+                $"Plan marker graphics and cut retain 3 mm at 1:{scale}, overhang {overhangMm} mm");
+            Check(Math.Abs(PlanMarkerTargetCut(modelEdge, movedSymbol, target, scale) - target) < 1e-8,
+                "Repeating Plan marker clearance does not move the marker again");
+        }
+        Console.WriteLine("AutoSheet geometry regression tests passed.");
+    }
+}
