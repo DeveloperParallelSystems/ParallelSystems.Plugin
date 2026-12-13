@@ -2,7 +2,7 @@
 
 ## Current Internal Build
 
-- Revit plugin version: **1.18.6**
+- Revit plugin version: **1.18.7**
 - Release: **Internal / Unreleased**
 - Monitoring architecture generation: **V2**
 - Production tracker schema: **3**
@@ -10,24 +10,24 @@
 - Supported Revit adapters: **2021 through 2026**
 - Native STEP export: **Revit 2025 and 2026**
 
-The monitoring architecture V2 label is not the Revit plugin release number. Backend and Frontend package metadata can remain 2.0.0 as architecture/application metadata. The user-facing Revit product, Revit assemblies, About screen, and production tracker pluginVersion must identify the plugin as 1.18.6.
+The monitoring architecture V2 label is not the Revit plugin release number. Backend and Frontend package metadata can remain 2.0.0 as architecture/application metadata. The user-facing Revit product, Revit assemblies, About screen, and production tracker pluginVersion must identify the plugin as 1.18.7.
 
 ## Authoritative Version Sources
 
 `ParallelSystems.Plugin/Directory.Build.props` sets:
 
 ```text
-Version                 1.18.6
-AssemblyVersion         1.18.6.0
-FileVersion             1.18.6.0
-InformationalVersion    1.18.6
+Version                 1.18.7
+AssemblyVersion         1.18.7.0
+FileVersion             1.18.7.0
+InformationalVersion    1.18.7
 ```
 
 `IncludeSourceRevisionInInformationalVersion` is false.
 
 `AboutDialog.xaml.cs` reads AssemblyInformationalVersion first, falls back to file/assembly version, removes any +sourceRevision suffix, and trims a final .0 field.
 
-`TimesheetTracker.cs` uses the same assembly informational version, strips a +suffix, trims .0, and sends 1.18.6 in TrackerCheckpointRequest.PluginVersion. It sends SchemaVersion 3 when the tracker is enabled.
+`TimesheetTracker.cs` uses the same assembly informational version, strips a +suffix, trims .0, and sends 1.18.7 in TrackerCheckpointRequest.PluginVersion. It sends SchemaVersion 3 when the tracker is enabled.
 
 ## Project Launch Architecture
 
@@ -39,6 +39,14 @@ InformationalVersion    1.18.6
 
 All native-command differences are confined to `Compatibility/RevitApiCompatibility.cs`. Revit 2022–2026 compile the `SaveAsCloudModel`, `ManageLinks`, and `CopyMonitorSelectLink` postable commands. The Revit 2021 compile excludes the unavailable enum members and reports a manual handoff for cloud saving and Copy/Monitor; it still posts Manage Links. No undocumented command identifiers, keyboard automation, OAuth credentials, or APS project/folder IDs are used.
 
+## Release Focus in 1.18.7
+
+- `BomFittingReport.TypeSortOrder` gives WELD the highest sort key so it follows OTHER and unmapped categories. `PrepareSections` applies this order within each package or the combined list.
+- `SiteMeasureNote` returns an empty string when `IncludeSiteMeasure` is enabled. Otherwise Excel uses `RowKind.RedNote` on every sheet and PDF uses the red and bold options on `PdfLayoutHelpers.AddFooter`. Bold defaults to false for other callers.
+- `LabelReport.SortLabels` sorts before Excel and PDF export. Package takes priority when grouping is enabled. `GetMarkSortKey` separates the numeric part from trailing letters. Suffix comparison ignores case and spool number breaks ties. Unparseable marks sort last. The original mark text stays unchanged.
+- `FittingReportTests` covers all eight combinations of package grouping, weld inclusion and site-measure inclusion on master and package sheets. `LabelDescriptionTests` covers numeric order, duplicate marks and single- and multi-letter suffixes in both grouping modes.
+- Run `dotnet run --project ParallelSystemsPlugin.LayoutTests -- --fitting` from the repository root for both sets of checks. The full suite also reports a Cut List layout mismatch for multiple packages with grouping and extra worksheets disabled. Verify live Revit exports and PDF footer rendering before release.
+
 ## Release Focus in 1.18.6
 
 - Generate STEP configuration uses actual cutting eligibility, preserves existing export paths, and validates requested fit-up settings. The configuration window is screen-centered and uses rounded outline action buttons matching the custom message dialog. The visual-only limitation is retained in export reporting rather than repeated in the configuration panel.
@@ -405,7 +413,7 @@ The in-dialog Markdown renderer supports headings beginning with `#`, `##`, and 
 Before release:
 
 - Build the target Revit adapter on Windows with the installed Revit API assemblies.
-- Open About and confirm `Version: 1.18.3` with no Git suffix.
+- Open About and confirm `Version: 1.18.7` with no Git suffix.
 - Confirm installed Docs files load.
 - Exercise every active ribbon panel.
 - Test Pipe End Prep with each output configured independently, all outputs blank, a missing parameter, an existing compatible parameter not bound to Pipes, and partial, non-Text, read-only, and type-bound parameters. Confirm blocking cases do not partially update pipe values.

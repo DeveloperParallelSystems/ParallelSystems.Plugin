@@ -83,7 +83,7 @@ namespace ParallelSystemPlugin.UI
                     version = assembly.GetName().Version?.ToString();
 
                 if (string.IsNullOrWhiteSpace(version))
-                    return "1.18.6";
+                    return "1.18.7";
 
                 int suffixIndex = version.IndexOf('+');
                 if (suffixIndex >= 0)
@@ -96,7 +96,7 @@ namespace ParallelSystemPlugin.UI
             }
             catch
             {
-                return "1.18.6";
+                return "1.18.7";
             }
         }
     }
