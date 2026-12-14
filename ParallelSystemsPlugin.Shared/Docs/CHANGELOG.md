@@ -1,5 +1,11 @@
 ﻿# Changelog
 
+## 1.18.7 - BOM Fitting and Label Report fixes (Internal / Unreleased, 2026-12-14)
+
+- BOM Fitting Report places WELD last in each package or combined list when weld items are included.
+- When site-measured items are excluded, the fitting report shows a bold red warning at the bottom of each Excel worksheet and in the PDF footer.
+- Label Report sorts Mark Item by number, then by letter suffix. Marks such as `1178A` and `1178B` now appear between `1177` and `1181` in Excel and PDF.
+
 ## 1.18.6 - Visual Fit-Up Reference Geometry (Internal / Visual UAT accepted; 2026-11-25)
 
 - Integrates the standalone STEP curve representation accepted in the supplied Fusion diagnostic sample.

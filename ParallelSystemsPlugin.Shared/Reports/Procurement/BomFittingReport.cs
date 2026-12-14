@@ -96,15 +96,8 @@ namespace ParallelSystemsPlugin.Reports.Procurement
             section.PageSetup.LeftMargin = Unit.FromCentimeter(1.0);
             section.PageSetup.RightMargin = Unit.FromCentimeter(1.0);
 
-            // Pagination footer: "Page 1 of 1"
-            //AddPageFooter(section);
-            var note = "";
-
-            // Footerusing ParallelSystemsPlugin.Helpers;
             ParallelSystemsPlugin.Helpers.PdfLayoutHelpers.AddFooter(
-                 section,
-                 note
-            );
+                section, SiteMeasureNote(cfg), noteIsRed: !cfg.IncludeSiteMeasure, noteIsBold: !cfg.IncludeSiteMeasure);
 
             // Header
             DrawHeader(section, cfg, "BOM Fitting Report", dateText);
@@ -272,10 +265,13 @@ namespace ParallelSystemsPlugin.Reports.Procurement
                 .ToList();
         }
 
+        private static string SiteMeasureNote(ProcurementConfig cfg) =>
+            cfg.IncludeSiteMeasure ? "" : "NOTE: This report does not include site-measured spools and branches";
+
         private static void ExportExcel(ProcurementConfig cfg, List<IGrouping<string, FittingRow>> byPackage,
             List<FittingSection> master)
         {
-            string note = "";
+            string note = SiteMeasureNote(cfg);
             var worksheets = new List<ParallelSystemsPlugin.Helpers.ExcelReportExporter.ExcelWorksheet>
             {
                 BuildExcelSheet(cfg, master, note, null)
@@ -354,7 +350,7 @@ namespace ParallelSystemsPlugin.Reports.Procurement
             if (!string.IsNullOrWhiteSpace(note))
             {
                 sheet.Add(ParallelSystemsPlugin.Helpers.ExcelReportExporter.RowKind.Blank);
-                sheet.Add(ParallelSystemsPlugin.Helpers.ExcelReportExporter.RowKind.Note, note);
+                sheet.Add(ParallelSystemsPlugin.Helpers.ExcelReportExporter.RowKind.RedNote, note);
             }
 
             return sheet;
@@ -839,7 +835,7 @@ namespace ParallelSystemsPlugin.Reports.Procurement
                 case "REDUCER": return 4;
                 case "SOCKET": return 5;
                 case "TEE": return 6;
-                case "WELD": return 7;
+                case "WELD": return int.MaxValue;
                 case "SHAPED BRANCH": return 8;
                 default: return 99;
             }

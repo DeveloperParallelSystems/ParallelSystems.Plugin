@@ -2,14 +2,14 @@
 
 ## Current Build
 
-- Version: **1.18.6**
+- Version: **1.18.7**
 - Release: **Internal / Unreleased**
 - Supported Revit adapters in this solution: **2021 through 2026**
 - Native Fabrication STEP export: **Revit 2025 and 2026**
 - Monitoring architecture generation: **V2**
 - Monitoring flow: **Revit Plugin -> HTTPS API -> PostgreSQL -> React Web Application**
 
-The public plugin version is 1.18.6. The V2 label used in monitoring and deployment documentation describes the monitoring architecture generation; it is not the Revit plugin release number.
+The public plugin version is 1.18.7. The V2 label used in monitoring and deployment documentation describes the monitoring architecture generation; it is not the Revit plugin release number.
 
 ## Project Launch — 01.1 Project Setup
 
@@ -21,6 +21,17 @@ For a local project, configure the two initial worksets and any additional works
 
 **Complete 01.1** is available only when the active project, required information, naming confirmation, worksharing, configured worksets, cloud worksharing, links, and Grid/Level coordination pass validation. Copy/Monitor may be marked not required only with an explicit reason. Completion records the Revit user, UTC time, and plugin version, but does not hide later compliance failures.
 
+## What Is New in 1.18.7
+
+### BOM Fitting Report
+
+- Select **Include Weld Items** to show WELD as the final category in each package. With package grouping off, WELD appears at the end of the combined list. Clear the option to omit welds.
+- Clear **Include Site-Measure Items** to exclude site-measured spools and branches. A bold red warning appears at the bottom of the main Excel sheet, each package sheet and in the PDF footer. Selecting the option removes the warning.
+
+### Label Report
+
+Excel and PDF sort **Mark Item** by number. The plain number comes first, followed by its suffixes in alphabetical order, such as `1177`, `1177B`, `1177C`, `1178`, `1178A`, `1178B`. With package grouping on, each package follows this order. Duplicate marks are retained.
+
 ## What Is New in 1.18.6
 
 - Generate STEP has an output configuration window with live file counts and optional fit-up match-mark settings. The window opens centered on the screen and uses rounded outline buttons consistent with the custom message dialog.
