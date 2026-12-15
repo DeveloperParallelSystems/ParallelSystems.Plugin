@@ -2,7 +2,7 @@
 
 ## Current Internal Build
 
-- Revit plugin version: **1.18.7**
+- Revit plugin version: **1.19.1**
 - Release: **Internal / Unreleased**
 - Monitoring architecture generation: **V2**
 - Production tracker schema: **3**
@@ -10,24 +10,24 @@
 - Supported Revit adapters: **2021 through 2026**
 - Native STEP export: **Revit 2025 and 2026**
 
-The monitoring architecture V2 label is not the Revit plugin release number. Backend and Frontend package metadata can remain 2.0.0 as architecture/application metadata. The user-facing Revit product, Revit assemblies, About screen, and production tracker pluginVersion must identify the plugin as 1.18.7.
+The monitoring architecture V2 label is not the Revit plugin release number. Backend and Frontend package metadata can remain 2.0.0 as architecture/application metadata. The user-facing Revit product, Revit assemblies, About screen, and production tracker pluginVersion must identify the plugin as 1.19.1.
 
 ## Authoritative Version Sources
 
 `ParallelSystems.Plugin/Directory.Build.props` sets:
 
 ```text
-Version                 1.18.7
-AssemblyVersion         1.18.7.0
-FileVersion             1.18.7.0
-InformationalVersion    1.18.7
+Version                 1.19.1
+AssemblyVersion         1.19.1.0
+FileVersion             1.19.1.0
+InformationalVersion    1.19.1
 ```
 
 `IncludeSourceRevisionInInformationalVersion` is false.
 
 `AboutDialog.xaml.cs` reads AssemblyInformationalVersion first, falls back to file/assembly version, removes any +sourceRevision suffix, and trims a final .0 field.
 
-`TimesheetTracker.cs` uses the same assembly informational version, strips a +suffix, trims .0, and sends 1.18.7 in TrackerCheckpointRequest.PluginVersion. It sends SchemaVersion 3 when the tracker is enabled.
+`TimesheetTracker.cs` uses the same assembly informational version, strips a +suffix, trims .0, and sends 1.19.1 in TrackerCheckpointRequest.PluginVersion. It sends SchemaVersion 3 when the tracker is enabled.
 
 ## Project Launch Architecture
 
@@ -39,6 +39,16 @@ InformationalVersion    1.18.7
 
 All native-command differences are confined to `Compatibility/RevitApiCompatibility.cs`. Revit 2022–2026 compile the `SaveAsCloudModel`, `ManageLinks`, and `CopyMonitorSelectLink` postable commands. The Revit 2021 compile excludes the unavailable enum members and reports a manual handoff for cloud saving and Copy/Monitor; it still posts Manage Links. No undocumented command identifiers, keyboard automation, OAuth credentials, or APS project/folder IDs are used.
 
+## Release Focus in 1.19.1
+
+- `EndPrepFilter` assigns unique non-white colors from `DefaultPalette` (with a golden-angle HSV fallback) to generated filters and upgrades unassigned white `(255, 255, 255)` entries without colliding with existing colors. `Configurations.xaml.cs` writes the matched list back to `ToolsConfig.EndPrepFilterConfigs` on Save.
+- `CheckEndPrepMappingCommand` (registered under `Tools > End Prep Check`) reuses `MapPipesCommand.ComputeExpectedEndPrep` in read-only mode across active-view pipes and matching branch fittings, calling `IsolateElementsTemporary` on any misaligned elements.
+- `Configurations.xaml` places `AutoConnectEndPrepThresholdTextBox` and `AutoConnectEndPrepCheckBox` inside `Map Parameters` on the `Pipe End Prep` tab.
+- `RenamingConfig.CsvPath` is selected as a folder path in `Configurations`; `AssemblyCSVHelpers.ResolveProjectCsvPath` names exported CSVs after the Revit project (`ProjectInformation.Name` fallback to `doc.Title`), while `RenameImportCommand` prompts the user with `OpenFileDialog` starting in that folder.
+- `BomPipeReport.GetPipeDescription` checks `BOM Description`, `Description BOM`, `Procurement Description`, `Segment Description`, and `Description` (matching `BomAccessoryReport` parameter priority), and `BomPipeReport.BuildReportNote` appends `"Please include additional lengths for offcuts when procuring pipe material."` when any reusable offcut's `UsedMm` is lower than `cfg.OffcutThreshold`.
+- `BomAccessoryReport.BuildDescription` returns `detail` directly when it already contains `identity` or `familyName`.
+- `LabelReport` keeps the `Project Phase` column empty.
+
 ## Release Focus in 1.18.7
 
 - `BomFittingReport.TypeSortOrder` gives WELD the highest sort key so it follows OTHER and unmapped categories. `PrepareSections` applies this order within each package or the combined list.
@@ -160,7 +170,8 @@ Tools
 - Pipe Length Check / Apply Pipe Filter
 - Pipe Length Check / Clear Pipe Filter
 - End Prep Check / Apply End Prep Filter
-- End Prep Check / Clear End Prep Filter
+- End Prep Check / Clear End Prep Filter
+- End Prep Check / Check End Prep Mapping
 - BOM Check
 
 About
@@ -413,7 +424,7 @@ The in-dialog Markdown renderer supports headings beginning with `#`, `##`, and 
 Before release:
 
 - Build the target Revit adapter on Windows with the installed Revit API assemblies.
-- Open About and confirm `Version: 1.18.7` with no Git suffix.
+- Open About and confirm `Version: 1.19.1` with no Git suffix.
 - Confirm installed Docs files load.
 - Exercise every active ribbon panel.
 - Test Pipe End Prep with each output configured independently, all outputs blank, a missing parameter, an existing compatible parameter not bound to Pipes, and partial, non-Text, read-only, and type-bound parameters. Confirm blocking cases do not partially update pipe values.

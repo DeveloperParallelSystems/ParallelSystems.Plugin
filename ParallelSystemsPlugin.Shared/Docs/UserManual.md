@@ -2,14 +2,14 @@
 
 ## Current Build
 
-- Version: **1.18.7**
+- Version: **1.19.1**
 - Release: **Internal / Unreleased**
 - Supported Revit adapters in this solution: **2021 through 2026**
 - Native Fabrication STEP export: **Revit 2025 and 2026**
 - Monitoring architecture generation: **V2**
 - Monitoring flow: **Revit Plugin -> HTTPS API -> PostgreSQL -> React Web Application**
 
-The public plugin version is 1.18.7. The V2 label used in monitoring and deployment documentation describes the monitoring architecture generation; it is not the Revit plugin release number.
+The public plugin version is 1.19.1. The V2 label used in monitoring and deployment documentation describes the monitoring architecture generation; it is not the Revit plugin release number.
 
 ## Project Launch — 01.1 Project Setup
 
@@ -21,6 +21,24 @@ For a local project, configure the two initial worksets and any additional works
 
 **Complete 01.1** is available only when the active project, required information, naming confirmation, worksharing, configured worksets, cloud worksharing, links, and Grid/Level coordination pass validation. Copy/Monitor may be marked not required only with an explicit reason. Completion records the Revit user, UTC time, and plugin version, but does not hide later compliance failures.
 
+## What Is New in 1.19.1
+
+### End Prep Check & Alignment QA
+
+- **Default & Unique Colors:** End Prep Check filters now automatically receive unique, non-white default colors. Adding a new Pipe End Prep rule assigns a new non-colliding color and saves it immediately.
+- **Check End Prep Mapping:** Added a new command under **Tools > End Prep Check** that checks active-view pipes and matching branch fittings against Pipe End Prep Mapping (without modifying parameters) and temporarily isolates any misaligned elements in the view.
+
+### Configurations & Renaming
+
+- **Pipe End Prep UI:** **Auto Connect End Prep** (`Auto Connect Gap (mm)` and `Enable Auto Connect`) is now integrated inside the **Map Parameters** section.
+- **Renaming Folder Path:** `Configurations > Tools > Renaming` now selects a folder path instead of a `.csv` file. **Export CSV** creates `<ProjectName>.csv` inside that folder; **Import CSV** continues to let you choose which `.csv` file to upload.
+
+### Procurement Reports
+
+- **BOM Pipe Report:** Adds `"Please include additional lengths for offcuts when procuring pipe material."` to the report note when any reusable offcut's used length is below the saved **Offcut Threshold (mm)** setting, and checks `BOM Description`, `Description BOM`, `Procurement Description`, `Segment Description`, and `Description` in priority order.
+- **BOM Accessory Report:** Displays the procurement/model description directly without repeating the family name when the description already contains it.
+- **Label Report:** Leaves the **Project Phase** column empty.
+
 ## What Is New in 1.18.7
 
 ### BOM Fitting Report

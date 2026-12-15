@@ -1,5 +1,15 @@
 ﻿# Changelog
 
+## 1.19.1 - Procurement, Renaming, End Prep UI & Alignment QA (Internal / Unreleased, 2026-12-16)
+
+- **End Prep Check (Default & Unique Colors):** Assigned unique, non-white default colors to End Prep Check filters (`EP-*`), automatically upgraded unassigned white filters, and ensured newly added End Prep rules receive a new non-colliding color. Fixed `Configurations > Save` so newly created filters and their colors persist immediately.
+- **Check End Prep Mapping (New QA Command):** Added **Check End Prep Mapping** under **Tools > End Prep Check**. It compares active-view pipes and matching branch fittings against the current Pipe End Prep Mapping rules (without modifying parameters) and temporarily isolates any misaligned elements in the view.
+- **Pipe End Prep UI:** Moved **Auto Connect End Prep** (`Auto Connect Gap (mm)` and `Enable Auto Connect`) into the **Map Parameters** group in `Configurations > Pipe End Prep` to match the existing parameter layout.
+- **Renaming Folder & Project-Named Export:** Changed `Configurations > Tools > Renaming` from a `.csv` file picker to a folder path picker. **Export CSV** now creates `<ProjectName>.csv` inside that folder; **Import CSV** continues to prompt the user to select the `.csv` file to upload (starting in the configured folder when available).
+- **BOM Pipe Report:** Added the conditional offcut note (`"Please include additional lengths for offcuts when procuring pipe material."`) when any reusable offcut's used length is below the saved **Offcut Threshold (mm)** setting, and aligned `GetPipeDescription` parameter lookup priority (`BOM Description`, `Description BOM`, `Procurement Description`, `Segment Description`, `Description`).
+- **BOM Accessory Report:** Updated `BuildDescription` to return the detail text directly without repeating the family name when the detail already contains the family/identity name.
+- **Label Report:** Made the **Project Phase** column always empty in Excel and left `LabelData.ProjectPhase` empty.
+
 ## 1.18.7 - BOM Fitting and Label Report fixes (Internal / Unreleased, 2026-12-14)
 
 - BOM Fitting Report places WELD last in each package or combined list when weld items are included.
