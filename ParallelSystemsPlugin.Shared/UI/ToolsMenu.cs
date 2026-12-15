@@ -152,8 +152,15 @@ namespace ParallelSystemsPlugin.UI
                 "ParallelSystemPlugin.Commands.ClearEndPrepFilterCommand"
             );
 
+            PushButtonData checkEndPrepMappingBtnData = Helpers.PushButton.Create(
+                "checkEndPrepMappingBtn",
+                "Check End Prep Mapping",
+                "ParallelSystemPlugin.Commands.CheckEndPrepMappingCommand"
+            );
+
             Autodesk.Revit.UI.PushButton applyEndPrepFilterBtn = endPrepPulldown.AddPushButton(applyEndPrepBtnData);
             Autodesk.Revit.UI.PushButton clearEndPrepFilterBtn = endPrepPulldown.AddPushButton(clearEndPrepBtnData);
+            Autodesk.Revit.UI.PushButton checkEndPrepMappingBtn = endPrepPulldown.AddPushButton(checkEndPrepMappingBtnData);
 
             // =========================================================
             // Apply Button Settings (Icons & Tooltips)
@@ -243,6 +250,13 @@ namespace ParallelSystemsPlugin.UI
                 clearEndPrepFilterBtn,
                 tooltip: "Clear End Prep Filter",
                 icon32: Path.Combine(assemblyDirectory, "Icons", "ClearFilter32.ico")
+            );
+
+            // End Prep - Check Mapping
+            Helpers.PushButton.ApplySettings(
+                checkEndPrepMappingBtn,
+                tooltip: "Isolate pipes and branch fittings that do not match Pipe End Prep Mapping",
+                icon32: Path.Combine(assemblyDirectory, "Icons", "ApplyFilter32.ico")
             );
 
             // End Prep Pulldown

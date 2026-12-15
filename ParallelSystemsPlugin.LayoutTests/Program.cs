@@ -294,7 +294,7 @@ internal static class Program
             {
                 "10889-10890",
                 "NEXTDC S4",
-                "BATCH 628 - CHWBP",
+                "",
                 "S4-ROOF-PR-HEX-01-CHWBP-087",
                 "297",
                 "STAINLESS STEEL - SCH10 - 316 L - ERW",

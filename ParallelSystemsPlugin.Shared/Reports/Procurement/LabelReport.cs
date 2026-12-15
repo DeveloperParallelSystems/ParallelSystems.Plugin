@@ -219,7 +219,7 @@ namespace ParallelSystemsPlugin.Reports.Procurement
                     var values = new List<object>();
                     values.Add(r.ProjectNumber ?? "");
                     values.Add(r.ProjectName ?? "");
-                    values.Add(r.ProjectPhase ?? "");
+                    values.Add("");
                     values.Add(r.SpoolNumber ?? "");
                     values.Add(r.MarkItem ?? "");
                     values.Add(r.MaterialGrade ?? "");
@@ -309,7 +309,6 @@ namespace ParallelSystemsPlugin.Reports.Procurement
 
                 string package = Helpers.Elements
                     .GetStandardProcurementPackageName(doc, assembly);
-                string assemblyProjectPhase = GetAssemblyProjectPhase(doc, assembly);
 
                 foreach (var id in assembly.GetMemberIds())
                 {
@@ -329,11 +328,6 @@ namespace ParallelSystemsPlugin.Reports.Procurement
                     if (string.IsNullOrWhiteSpace(markItem))
                         continue;
 
-                    string projectPhase = GetProjectPhase(element);
-
-                    if (string.IsNullOrWhiteSpace(projectPhase))
-                        projectPhase = assemblyProjectPhase;
-
                     string materialGrade = GetMaterialGradeForLabel(doc, assembly, element);
 
                     if (string.IsNullOrWhiteSpace(materialGrade))
@@ -348,7 +342,7 @@ namespace ParallelSystemsPlugin.Reports.Procurement
                         Package = package,
                         ProjectNumber = cfg.JobNumber,
                         ProjectName = cfg.JobName,
-                        ProjectPhase = projectPhase,
+                        ProjectPhase = "",
                         SpoolNumber = spoolNumber,
                         MarkItem = markItem,
                         PipeEndPrep = pipeEndPrep,

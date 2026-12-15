@@ -98,9 +98,7 @@ namespace ParallelSystemsPlugin.Reports.Procurement
             */
 
             string stockLengthLabel = FormatStockLength(maxLen);
-            string note = cfg.IncludeSiteMeasure
-                ? ""
-                : "NOTE: This report does not include site-measured spools and branches";
+            string note = BuildReportNote(cfg, pipeSummaries.Any(s => s.HasOffcutBelowThreshold));
 
             if (!cfg.ExportReportsToExcel)
             {
@@ -123,7 +121,7 @@ namespace ParallelSystemsPlugin.Reports.Procurement
 
             PdfLayoutHelpers.DrawHeader(section, cfg, "PIPE REPORT", dateText);
 
-            PdfLayoutHelpers.AddFooter(section, note, !cfg.IncludeSiteMeasure);
+            PdfLayoutHelpers.AddFooter(section, note, !string.IsNullOrWhiteSpace(note));
 
             // ==============================
             // TABLE
@@ -223,6 +221,7 @@ namespace ParallelSystemsPlugin.Reports.Procurement
                             Count = Math.Max(0, bins.Count - reusableOffcuts.Count),
                             Offcuts = string.Join(", ", reusableOffcuts
                                 .Select(x => Math.Round(x.UsedMm).ToString(CultureInfo.InvariantCulture) + " mm")),
+                            HasOffcutBelowThreshold = reusableOffcuts.Any(x => x.UsedMm < offcutThreshold),
                             Note = ""
                         };
                     }))
@@ -299,15 +298,17 @@ namespace ParallelSystemsPlugin.Reports.Procurement
             {
                 foreach (var packageGroup in packageGroups)
                 {
+                    var packageSummaries = BuildPipeSummaries(
+                        packageGroup,
+                        maxLen,
+                        blade,
+                        cfg.OffcutThreshold,
+                        false);
+
                     worksheets.Add(BuildPipeExcelSheet(
                         cfg,
-                        BuildPipeSummaries(
-                            packageGroup,
-                            maxLen,
-                            blade,
-                            cfg.OffcutThreshold,
-                            false),
-                        note,
+                        packageSummaries,
+                        BuildReportNote(cfg, packageSummaries.Any(s => s.HasOffcutBelowThreshold)),
                         stockLengthLabel,
                         ExcelReportExporter.GetPackageWorksheetName(packageGroup.Key),
                         false));
@@ -375,10 +376,27 @@ namespace ParallelSystemsPlugin.Reports.Procurement
             if (!string.IsNullOrWhiteSpace(note))
             {
                 sheet.Add(ParallelSystemsPlugin.Helpers.ExcelReportExporter.RowKind.Blank);
-                sheet.Add(ParallelSystemsPlugin.Helpers.ExcelReportExporter.RowKind.RedNote, note);
+                foreach (string line in note.Split(new[] { "\r\n", "\n" }, StringSplitOptions.RemoveEmptyEntries))
+                {
+                    if (!string.IsNullOrWhiteSpace(line))
+                        sheet.Add(ParallelSystemsPlugin.Helpers.ExcelReportExporter.RowKind.RedNote, line.Trim());
+                }
             }
 
             return sheet;
+        }
+
+        internal static string BuildReportNote(ProcurementConfig cfg, bool hasOffcutBelowThreshold = false)
+        {
+            var lines = new List<string>();
+
+            if (cfg != null && !cfg.IncludeSiteMeasure)
+                lines.Add("NOTE: This report does not include site-measured spools and branches");
+
+            if (hasOffcutBelowThreshold)
+                lines.Add("Please include additional lengths for offcuts when procuring pipe material.");
+
+            return string.Join(Environment.NewLine, lines);
         }
 
         // =========================
@@ -445,18 +463,30 @@ namespace ParallelSystemsPlugin.Reports.Procurement
         internal static string GetPipeDescription(RvtDoc doc, Element pipe)
         {
             Element pipeType = doc?.GetElement(pipe?.GetTypeId());
-            string[] candidates =
+            string[] parameterNames =
             {
-                GetStringParam(pipe, PARAM_MATERIAL),
-                GetStringParam(pipeType, PARAM_MATERIAL),
-                GetStringParam(pipe, "Description"),
-                GetStringParam(pipeType, "Description"),
-                pipeType?.Name,
-                pipe?.Name
+                "BOM Description",
+                "Description BOM",
+                "Procurement Description",
+                PARAM_MATERIAL,
+                "Description"
             };
 
-            return candidates.FirstOrDefault(
-                value => !string.IsNullOrWhiteSpace(value))?.Trim() ?? "";
+            foreach (string name in parameterNames)
+            {
+                string value = GetStringParam(pipe, name);
+                if (string.IsNullOrWhiteSpace(value))
+                    value = GetStringParam(pipeType, name);
+
+                if (!string.IsNullOrWhiteSpace(value))
+                    return value.Trim();
+            }
+
+            string fallback = !string.IsNullOrWhiteSpace(pipeType?.Name)
+                ? pipeType.Name
+                : pipe?.Name;
+
+            return fallback?.Trim() ?? "";
         }
 
         // =========================
@@ -650,6 +680,7 @@ namespace ParallelSystemsPlugin.Reports.Procurement
             public string Length { get; set; } = "";
             public int Count { get; set; }
             public string Offcuts { get; set; } = "";
+            public bool HasOffcutBelowThreshold { get; set; }
             public string Note { get; set; } = "";
         }
 

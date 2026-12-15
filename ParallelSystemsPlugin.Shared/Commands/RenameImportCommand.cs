@@ -34,17 +34,30 @@ namespace ParallelSystemPlugin.Commands
             Document doc = commandData.Application.ActiveUIDocument.Document;
             var uiapp = commandData.Application;
 
-            string path = AppConfig.CurrentConfig.ToolsConfig?.RenamingConfig?.CsvPath ?? "";
+            string configuredPath = AppConfig.CurrentConfig.ToolsConfig?.RenamingConfig?.CsvPath ?? "";
 
-            if (string.IsNullOrEmpty(path))
+            var dialog = new Microsoft.Win32.OpenFileDialog
             {
-                AppDialog.Info(uiapp, "Import", "CSV path is not defined in the configurations.");
-                return Result.Succeeded;
+                Filter = "CSV File (*.csv)|*.csv",
+                Title = "Select Assembly Renaming CSV"
+            };
+
+            if (!string.IsNullOrWhiteSpace(configuredPath))
+            {
+                if (Directory.Exists(configuredPath))
+                    dialog.InitialDirectory = configuredPath;
+                else if (File.Exists(configuredPath))
+                    dialog.InitialDirectory = Path.GetDirectoryName(configuredPath);
             }
+
+            if (dialog.ShowDialog() != true)
+                return Result.Cancelled;
+
+            string path = dialog.FileName;
 
             if (!File.Exists(path))
             {
-                AppDialog.Info(uiapp, "Import", "File does not exists.");
+                AppDialog.Info(uiapp, "Import", "File does not exist.");
                 return Result.Succeeded;
             }
 
@@ -56,7 +69,7 @@ namespace ParallelSystemPlugin.Commands
             }
             catch (Exception)
             {
-                AppDialog.Info(uiapp, "Import", "Something went wrong while exporting the CSV file.");
+                AppDialog.Info(uiapp, "Import", "Something went wrong while importing the CSV file.");
             }
             
 

@@ -13,6 +13,7 @@ internal static class PipeDescriptionTests
             AssertPipeSummaryPreservesModelText(groupByPackage);
             AssertCutListPreservesModelText(groupByPackage);
         }
+        AssertPipeOffcutThresholdNote();
         Console.WriteLine("PASS: Pipe and cut list outputs preserve custom model material/specification and end-prep text.");
     }
 
@@ -62,6 +63,35 @@ internal static class PipeDescriptionTests
             Check(rows.Count(row => Equals(row.Values[3], value.Material)
                 && Equals(row.Values[4], value.EndPrep)) == 1,
                 "Cut list must retain model material and end prep: " + value.Material + " / " + value.EndPrep);
+    }
+
+    private static void AssertPipeOffcutThresholdNote()
+    {
+        const string offcutNote = "Please include additional lengths for offcuts when procuring pipe material.";
+        const string siteMeasureNote = "NOTE: This report does not include site-measured spools and branches";
+
+        string withoutOffcut = BomPipeReport.BuildReportNote(new ProcurementConfig
+        {
+            IncludeSiteMeasure = false,
+            OffcutThreshold = 3500
+        }, false);
+        Check(withoutOffcut == siteMeasureNote, "Without an offcut below threshold, only the site-measure note must appear.");
+
+        string withOffcutBelowSavedThreshold = BomPipeReport.BuildReportNote(new ProcurementConfig
+        {
+            IncludeSiteMeasure = false,
+            OffcutThreshold = 3500
+        }, true);
+        Check(withOffcutBelowSavedThreshold.Contains(siteMeasureNote) && withOffcutBelowSavedThreshold.Contains(offcutNote),
+            "An offcut below the saved threshold must include both site-measure and offcut notes.");
+
+        string withSiteMeasureEnabled = BomPipeReport.BuildReportNote(new ProcurementConfig
+        {
+            IncludeSiteMeasure = true,
+            OffcutThreshold = 3500
+        }, true);
+        Check(withSiteMeasureEnabled == offcutNote,
+            "An offcut below the saved threshold with site-measure enabled must include only the offcut note.");
     }
 
     private static IList CreatePieces(Type report)
