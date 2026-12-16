@@ -38,9 +38,50 @@ namespace ParallelSystemsPlugin.Helpers
 
             }
 
+            string directory = Path.GetDirectoryName(path);
+            if (!string.IsNullOrEmpty(directory) && !Directory.Exists(directory))
+                Directory.CreateDirectory(directory);
+
             File.WriteAllLines(path, lines);
 
             return 0;
+        }
+
+        public static string ResolveProjectCsvPath(Document doc, string configuredPath)
+        {
+            if (string.IsNullOrWhiteSpace(configuredPath))
+                return string.Empty;
+
+            string trimmed = configuredPath.Trim();
+
+            // Preserve legacy direct .csv file paths if not an existing directory.
+            if (!Directory.Exists(trimmed) && trimmed.EndsWith(".csv", StringComparison.OrdinalIgnoreCase))
+                return trimmed;
+
+            string projectName = GetSafeProjectFileName(doc);
+            return Path.Combine(trimmed, $"{projectName}.csv");
+        }
+
+        private static string GetSafeProjectFileName(Document doc)
+        {
+            string rawName = doc?.ProjectInformation?.Name?.Trim();
+            if (string.IsNullOrWhiteSpace(rawName) || string.Equals(rawName, "Project Name", StringComparison.OrdinalIgnoreCase))
+            {
+                rawName = Path.GetFileNameWithoutExtension(doc?.Title ?? string.Empty)?.Trim();
+            }
+
+            if (string.IsNullOrWhiteSpace(rawName))
+                rawName = "Assemblies";
+
+            char[] invalid = Path.GetInvalidFileNameChars();
+            var sb = new StringBuilder(rawName.Length);
+            foreach (char ch in rawName)
+            {
+                sb.Append(Array.IndexOf(invalid, ch) >= 0 ? '_' : ch);
+            }
+
+            string sanitized = sb.ToString().Trim();
+            return string.IsNullOrWhiteSpace(sanitized) ? "Assemblies" : sanitized;
         }
 
         public static void Import(Document doc, string path, out int updated)

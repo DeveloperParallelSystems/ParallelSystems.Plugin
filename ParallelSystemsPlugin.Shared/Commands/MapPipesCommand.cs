@@ -208,14 +208,13 @@ namespace ParallelSystemPlugin.Commands
                         if (win.IsCanceled)
                             break;
 
-                        List<Element> neighbors = null;
-                        var ordered = target.IsBranch
-                            ? MapBranch(doc, target.Element, pipeConfig, unconnected, nameCache, cmCache, proximity, out neighbors)
-                            : MapPipe(doc, target.Element, nameCache, cmCache, proximity);
+                        var expected = ComputeExpectedEndPrep(
+                            doc, target.Element, target.IsBranch, pipeConfig, unconnected,
+                            nameCache, cmCache, proximity, out List<Element> neighbors);
 
-                        WriteTextMapping(target.Element, end1, ordered.c1Out ?? unconnected);
-                        WriteTextMapping(target.Element, end2, ordered.c2Out ?? unconnected);
-                        WriteTextMapping(target.Element, endPrep, ordered.prepOut ?? string.Empty);
+                        WriteTextMapping(target.Element, end1, expected.End1);
+                        WriteTextMapping(target.Element, end2, expected.End2);
+                        WriteTextMapping(target.Element, endPrep, expected.EndPrep);
 
                         if (target.IsBranch && writeHeader)
                         {
@@ -287,6 +286,28 @@ namespace ParallelSystemPlugin.Commands
                     $"{instance.Symbol?.Family?.Name} {instance.Name}"
                         .IndexOf("branch", StringComparison.OrdinalIgnoreCase) >= 0)
                 .ToList();
+        }
+
+        internal static (string End1, string End2, string EndPrep) ComputeExpectedEndPrep(
+            Document doc,
+            Element element,
+            bool isBranch,
+            MapParameters config,
+            string unconnected,
+            Dictionary<ElementId, string> nameCache,
+            Dictionary<ElementId, ConnectorManager> cmCache,
+            EndPrepProximity proximity,
+            out List<Element> neighbors)
+        {
+            neighbors = null;
+            var ordered = isBranch
+                ? MapBranch(doc, element, config, unconnected, nameCache, cmCache, proximity, out neighbors)
+                : MapPipe(doc, element, nameCache, cmCache, proximity);
+
+            return (
+                ordered.c1Out ?? unconnected,
+                ordered.c2Out ?? unconnected,
+                ordered.prepOut ?? string.Empty);
         }
 
         private static (string c1Out, string c2Out, string prepOut) MapPipe(

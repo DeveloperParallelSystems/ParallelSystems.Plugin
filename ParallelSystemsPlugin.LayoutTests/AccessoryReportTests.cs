@@ -17,6 +17,8 @@ internal static class AccessoryReportTests
         AssertDescription("Valve", "Valve", "Butterfly valve with gear operator", "Valve | Butterfly valve with gear operator");
         AssertDescription(" Valve ", " Standard ", "High pressure", "Valve - Standard | High pressure");
         AssertDescription("Valve", "STANDARD", "valve - standard", "Valve - STANDARD");
+        AssertDescription("Air Relief Valve LKUV-2 Clamp", "Air Relief Valve LKUV-2 Clamp",
+            "Air Relief Valve LKUV-2 Clamp (9613426905)", "Air Relief Valve LKUV-2 Clamp (9613426905)");
         AssertDescription(null, "Named accessory", null, "Named accessory");
         AssertDescription("Named family", null, "", "Named family");
         AssertDescription(null, null, "Procurement description", "Procurement description");

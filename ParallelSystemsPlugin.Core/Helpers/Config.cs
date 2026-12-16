@@ -388,8 +388,15 @@ namespace ParallelSystemsPlugin.Helpers
                         CsvPath = ""
                     },
 
-                    PipeFilterConfig = new PipeFilterConfig()
-                    
+                    PipeFilterConfig = new PipeFilterConfig(),
+
+                    EndPrepFilterConfigs = EndPrepFilter.GetFilterConfigurations(
+                        defaultConfig.PipeEndPreps
+                            .Select(rule => rule.Value)
+                            .Where(value => !string.IsNullOrWhiteSpace(value))
+                            .Distinct()
+                            .ToList())
+
                 };
 
             }

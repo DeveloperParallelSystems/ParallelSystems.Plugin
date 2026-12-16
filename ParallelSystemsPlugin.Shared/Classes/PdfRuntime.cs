@@ -144,7 +144,11 @@ namespace ParallelSystemsPlugin.Classes
             if (requestedName == null || string.IsNullOrWhiteSpace(requestedName.Name))
                 return null;
 
+#if REVIT_MODERN_DOTNET
+            if (!IsPluginPdfAssembly(requestedName.Name) && !IsKnownPdfSupportAssemblyName(requestedName.Name))
+#else
             if (!IsPdfRelatedAssemblyName(requestedName.Name) && !IsKnownPdfSupportAssemblyName(requestedName.Name))
+#endif
                 return null;
 
             Assembly alreadyLoaded = FindLoadedAssembly(requestedName.Name);
@@ -217,13 +221,20 @@ namespace ParallelSystemsPlugin.Classes
             }
         }
 
+#if REVIT_MODERN_DOTNET
+        // ProSheets uses PdfSharp, which cannot satisfy our PdfSharp-gdi reference.
+        private static bool IsPluginPdfAssembly(string simpleName)
+        {
+            return IsPdfRelatedAssemblyName(simpleName) &&
+                   PreferredLoadOrder.Contains(simpleName + ".dll", StringComparer.OrdinalIgnoreCase);
+        }
+
         private static void ValidateNoConflictingPdfAssembliesAlreadyLoaded(string pluginFolder)
         {
-            Assembly[] assemblies = AppDomain.CurrentDomain.GetAssemblies();
-            foreach (Assembly assembly in assemblies)
+            foreach (Assembly assembly in AssemblyLoadContext.Default.Assemblies)
             {
                 AssemblyName name = assembly.GetName();
-                if (!IsPdfRelatedAssemblyName(name.Name))
+                if (!IsPluginPdfAssembly(name.Name))
                     continue;
 
                 string location = GetAssemblyLocation(assembly);
@@ -234,7 +245,7 @@ namespace ParallelSystemsPlugin.Classes
                     throw new FileLoadException(
                         "A conflicting unsigned or incorrectly signed PDFsharp/MigraDoc assembly is already loaded in Revit. " +
                         "Assembly: " + name.Name + ". Token: '" + token + "'. Loaded from: " + location + ". " +
-                        "Close Revit, remove stale PDFsharp/MigraDoc DLLs from other add-in folders if needed, then restart Revit.");
+                        "Close Revit and check the conflicting add-in with your administrator before retrying.");
                 }
 
                 if (!IsSameOrChildPath(pluginFolder, location))
@@ -247,9 +258,16 @@ namespace ParallelSystemsPlugin.Classes
             }
         }
 
+#endif
+
         private static Assembly FindLoadedAssembly(string simpleName)
         {
+#if REVIT_MODERN_DOTNET
+            // Only reuse libraries from the context into which we preload our dependencies.
+            var assemblies = AssemblyLoadContext.Default.Assemblies;
+#else
             Assembly[] assemblies = AppDomain.CurrentDomain.GetAssemblies();
+#endif
             foreach (Assembly assembly in assemblies)
             {
                 AssemblyName name = assembly.GetName();

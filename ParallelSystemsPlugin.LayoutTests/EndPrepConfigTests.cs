@@ -61,6 +61,7 @@ internal static class EndPrepConfigTests
         VerifyTubeRuleMigration();
         VerifyAutoConnectSettingsAndMatching();
         VerifyBranchSurfaceMatching();
+        VerifyEndPrepFilterColors(defaults);
         Console.WriteLine("PASS: End-prep defaults, legacy settings upgrade, and configuration round trip.");
     }
 
@@ -177,6 +178,51 @@ internal static class EndPrepConfigTests
         Require(!EndPrepPipeSurfaceMatcher.IsMatch((0, 0, 102), (0, 0, 0), start, end, 102, 3) &&
             !EndPrepPipeSurfaceMatcher.IsMatch((0, 0, 102), (0, 0, -1), start, start, 102, 3),
             "Degenerate geometry must not match.");
+    }
+
+    private static void VerifyEndPrepFilterColors(ApplicationConfig defaults)
+    {
+        var white = new RgbColor(255, 255, 255);
+        var defaultFilters = defaults.ToolsConfig.EndPrepFilterConfigs;
+        Require(defaultFilters.Count == 10, "Default end prep filters must contain the 10 standard pairs.");
+        Require(defaultFilters.All(f => f.Color != null && !f.Color.Equals(white)),
+            "Default end prep filters must not use unassigned white.");
+        Require(defaultFilters.Select(f => f.Color).Distinct().Count() == defaultFilters.Count,
+            "Every default end prep filter must have a unique color.");
+
+        // Legacy saved filters with white (255, 255, 255) must receive unique non-white colors.
+        var generated = EndPrepFilter.GetFilterConfigurations(new List<string> { "BE", "PE", "RG", "SC" });
+        var legacyAllWhite = generated.Select(f => new EndPrepFilterConfig
+        {
+            Name = f.Name,
+            Values = new List<string>(f.Values),
+            Color = new RgbColor(255, 255, 255)
+        }).ToList();
+        var upgraded = EndPrepFilter.MatchMethod(generated, legacyAllWhite);
+        Require(upgraded.All(f => f.Color != null && !f.Color.Equals(white)),
+            "Unassigned white filters must be given default non-white colors.");
+        Require(upgraded.Select(f => f.Color).Distinct().Count() == upgraded.Count,
+            "Upgraded white filters must each have a unique color.");
+
+        // Existing custom colors must be preserved, and newly added filters must get non-colliding colors.
+        var customColor = new RgbColor(17, 34, 51);
+        upgraded[0].Color = customColor;
+        var expanded = EndPrepFilter.GetFilterConfigurations(new List<string> { "BE", "PE", "RG", "SC", "TH" });
+        var matchedExpanded = EndPrepFilter.MatchMethod(expanded, upgraded);
+        Require(matchedExpanded.Count == 15, "Adding a 5th end prep code must produce 15 filter pairs.");
+        Require(matchedExpanded.First(f => f.Name == upgraded[0].Name).Color.Equals(customColor),
+            "Existing custom filter color must be preserved.");
+        Require(matchedExpanded.All(f => f.Color != null && !f.Color.Equals(white)),
+            "Newly created filters must receive non-white colors.");
+        Require(matchedExpanded.Select(f => f.Color).Distinct().Count() == matchedExpanded.Count,
+            "Newly created filters must not reuse any existing color in End Prep Check.");
+
+        // Stress test beyond the 16-color palette (7 codes -> 28 filters).
+        var manyFilters = EndPrepFilter.GetFilterConfigurations(new List<string> { "A", "B", "C", "D", "E", "F", "G" });
+        Require(manyFilters.Count == 28 &&
+            manyFilters.All(f => f.Color != null && !f.Color.Equals(white)) &&
+            manyFilters.Select(f => f.Color).Distinct().Count() == 28,
+            "Fallback color generation must produce unique non-white colors beyond the base palette.");
     }
 
     private static void Require(bool condition, string message)

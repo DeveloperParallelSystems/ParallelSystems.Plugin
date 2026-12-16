@@ -419,7 +419,8 @@ namespace ParallelSystemsPlugin.Reports.Procurement
 
         private static string BuildDescription(string familyName, string typeName, string description)
         {
-            string identity = (familyName ?? "").Trim();
+            string family = (familyName ?? "").Trim();
+            string identity = family;
             string type = (typeName ?? "").Trim();
             if (!string.IsNullOrWhiteSpace(type) &&
                 !string.Equals(identity, type, StringComparison.OrdinalIgnoreCase))
@@ -433,6 +434,12 @@ namespace ParallelSystemsPlugin.Reports.Procurement
             if (!string.IsNullOrWhiteSpace(detail) &&
                 identity.IndexOf(detail, StringComparison.OrdinalIgnoreCase) < 0)
             {
+                if (detail.IndexOf(identity, StringComparison.OrdinalIgnoreCase) >= 0 ||
+                    (!string.IsNullOrWhiteSpace(family) && detail.IndexOf(family, StringComparison.OrdinalIgnoreCase) >= 0))
+                {
+                    return detail;
+                }
+
                 return identity + " | " + detail;
             }
 

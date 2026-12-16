@@ -1369,14 +1369,14 @@ namespace ParallelSystemsPlugin.UI.Dialogs
                 newConfig.ToolsConfig.PipeFilterConfig.LongPipeColor = ToRgbColor(LongColor);
                 newConfig.ToolsConfig.PipeFilterConfig.ShortPipeColor = ToRgbColor(ShortColor);
 
-                newConfig.ToolsConfig.EndPrepFilterConfigs = EndPrepFilters.ToList();
-
                 var endPrepFilters = Helpers.EndPrepFilter.GetFilterConfigurations(newConfig.PipeEndPreps
                     .Select(rule => rule.Value).Where(value => !string.IsNullOrWhiteSpace(value)).Distinct().ToList());
 
-                endPrepFilters = Helpers.EndPrepFilter.MatchMethod(endPrepFilters, newConfig.ToolsConfig.EndPrepFilterConfigs);
+                endPrepFilters = Helpers.EndPrepFilter.MatchMethod(endPrepFilters, EndPrepFilters.ToList());
 
-                EndPrepFilters = new ObservableCollection<EndPrepFilterConfig>(endPrepFilters ?? new List<EndPrepFilterConfig>());
+                newConfig.ToolsConfig.EndPrepFilterConfigs = endPrepFilters ?? new List<EndPrepFilterConfig>();
+
+                EndPrepFilters = new ObservableCollection<EndPrepFilterConfig>(newConfig.ToolsConfig.EndPrepFilterConfigs);
 
                 EndPrepFilterGrid.ItemsSource = EndPrepFilters;
 
@@ -1508,12 +1508,23 @@ namespace ParallelSystemsPlugin.UI.Dialogs
         }
         private void BrowseFile_Click(object sender, RoutedEventArgs e)
         {
-            Microsoft.Win32.OpenFileDialog dialog = new Microsoft.Win32.OpenFileDialog();
-            dialog.Filter = "CSV File (*.csv)|*.csv";
-
-            if (dialog.ShowDialog() == true)
+            using (var dlg = new System.Windows.Forms.FolderBrowserDialog())
             {
-                ImportExportCsvPath.Text = dialog.FileName;
+                dlg.Description = "Select Renaming CSV Folder";
+
+                var current = ImportExportCsvPath.Text;
+                if (!string.IsNullOrWhiteSpace(current))
+                {
+                    if (Directory.Exists(current))
+                        dlg.SelectedPath = current;
+                    else if (File.Exists(current))
+                        dlg.SelectedPath = Path.GetDirectoryName(current);
+                }
+
+                if (dlg.ShowDialog() == System.Windows.Forms.DialogResult.OK && !string.IsNullOrWhiteSpace(dlg.SelectedPath))
+                {
+                    ImportExportCsvPath.Text = dlg.SelectedPath;
+                }
             }
         }
         #endregion
