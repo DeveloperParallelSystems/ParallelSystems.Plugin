@@ -2,6 +2,7 @@
 
 ## 1.19.1 - Procurement, Renaming, End Prep UI & Alignment QA (Internal / Unreleased, 2026-12-16)
 
+- **BOM PDF export in Revit 2025 and 2026** — Fixed a false conflict that could block the Assembly Register and other PDF reports when DiRoots ProSheets had already loaded `PdfSharp.dll`. Parallel Systems uses `PdfSharp-gdi.dll` and still checks its own PDF dependencies.
 - **End Prep Check (Default & Unique Colors):** Assigned unique, non-white default colors to End Prep Check filters (`EP-*`), automatically upgraded unassigned white filters, and ensured newly added End Prep rules receive a new non-colliding color. Fixed `Configurations > Save` so newly created filters and their colors persist immediately.
 - **Check End Prep Mapping (New QA Command):** Added **Check End Prep Mapping** under **Tools > End Prep Check**. It compares active-view pipes and matching branch fittings against the current Pipe End Prep Mapping rules (without modifying parameters) and temporarily isolates any misaligned elements in the view.
 - **Pipe End Prep UI:** Moved **Auto Connect End Prep** (`Auto Connect Gap (mm)` and `Enable Auto Connect`) into the **Map Parameters** group in `Configurations > Pipe End Prep` to match the existing parameter layout.

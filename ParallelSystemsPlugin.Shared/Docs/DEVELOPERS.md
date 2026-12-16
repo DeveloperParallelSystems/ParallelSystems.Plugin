@@ -41,6 +41,7 @@ All native-command differences are confined to `Compatibility/RevitApiCompatibil
 
 ## Release Focus in 1.19.1
 
+- In Revit 2025 and 2026, `PdfRuntime` looks up loaded dependencies in `AssemblyLoadContext.Default` and limits PDF conflict checks to names in `PreferredLoadOrder`. This excludes the unsigned `PdfSharp` reported with DiRoots ProSheets 2.5.0.0 and ignores assemblies in isolated contexts. Signature and location checks still apply to `PdfSharp-gdi` and the other expected PDF libraries. Run `--pdf-compatibility` and `--pdf-conflict` in separate LayoutTests processes to test rendering and rejection of an unsigned same-name assembly.
 - `EndPrepFilter` assigns unique non-white colors from `DefaultPalette` (with a golden-angle HSV fallback) to generated filters and upgrades unassigned white `(255, 255, 255)` entries without colliding with existing colors. `Configurations.xaml.cs` writes the matched list back to `ToolsConfig.EndPrepFilterConfigs` on Save.
 - `CheckEndPrepMappingCommand` (registered under `Tools > End Prep Check`) reuses `MapPipesCommand.ComputeExpectedEndPrep` in read-only mode across active-view pipes and matching branch fittings, calling `IsolateElementsTemporary` on any misaligned elements.
 - `Configurations.xaml` places `AutoConnectEndPrepThresholdTextBox` and `AutoConnectEndPrepCheckBox` inside `Map Parameters` on the `Pipe End Prep` tab.

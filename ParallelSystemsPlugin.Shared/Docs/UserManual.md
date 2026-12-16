@@ -23,6 +23,10 @@ For a local project, configure the two initial worksets and any additional works
 
 ## What Is New in 1.19.1
 
+### BOM PDF export with ProSheets
+
+In Revit 2025 and 2026, you can keep DiRoots ProSheets enabled when exporting the Assembly Register and other BOM reports. Parallel Systems generates PDFs independently and no longer treats ProSheets' copy of PDFsharp as a conflict.
+
 ### End Prep Check & Alignment QA
 
 - **Default & Unique Colors:** End Prep Check filters now automatically receive unique, non-white default colors. Adding a new Pipe End Prep rule assigns a new non-colliding color and saves it immediately.

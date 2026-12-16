@@ -24,6 +24,18 @@ internal static class Program
     {
         try
         {
+            if (args.Contains("--pdf-conflict"))
+            {
+                PdfConflictTests.PdfExportStillChecksConflicts();
+                return 0;
+            }
+            if (args.Contains("--pdf-compatibility"))
+            {
+                PdfConflictTests.ExcelCutListEntryDoesNotInitializePdf();
+                PdfConflictTests.PdfExportIgnoresUnrelatedAssemblies();
+                AssemblyRegisterReportTests.RunPdf();
+                return 0;
+            }
             EndPrepConfigTests.Run();
             if (args.Contains("--end-prep-config")) return 0;
             CompanyLogoTests.Run();
@@ -68,7 +80,7 @@ internal static class Program
             SlipOnFitUpSupportsDirectShapedBranchConnections();
             SmoothBranchBRepUsesHighPrecisionDeviationBudget();
             AssemblyIdentityMarkerNamesAreSafeAndUnique();
-            PdfConflictTests.PdfExportStillChecksConflicts();
+            PdfConflictTests.PdfExportIgnoresUnrelatedAssemblies();
             AssemblyRegisterReportTests.RunPdf();
             Console.WriteLine("PASS: Label report Excel sheet uses the simple row-based layout.");
             Console.WriteLine("PASS: Module STEP allows piping without support components.");
