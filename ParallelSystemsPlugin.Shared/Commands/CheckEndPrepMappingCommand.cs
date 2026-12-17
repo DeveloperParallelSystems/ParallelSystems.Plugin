@@ -70,9 +70,7 @@ namespace ParallelSystemPlugin.Commands
             var cmCache = new Dictionary<ElementId, ConnectorManager>();
             var proximity = EndPrepProximity.Create(doc, activeView.Id, config?.AutoConnectEndPrep);
 
-            string unconnected = pipeConfig.EnableMapping && !string.IsNullOrWhiteSpace(pipeConfig.Unconnected)
-                ? pipeConfig.Unconnected
-                : "Unconnected";
+            string unconnected = MapPipesCommand.ResolveUnconnectedValue(pipeConfig);
 
             var misalignedIds = new List<ElementId>();
 

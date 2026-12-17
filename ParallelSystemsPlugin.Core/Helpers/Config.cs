@@ -380,7 +380,7 @@ namespace ParallelSystemsPlugin.Helpers
                     {
                         AllowedAngles = new List<double> { 0.0, 45.0, 90.0 }
                         ,
-                        AcceptedTolerance = 0.0
+                        AcceptedTolerance = 0.01
                     },
 
                     RenamingConfig = new RenamingConfig

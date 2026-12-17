@@ -22,6 +22,7 @@ namespace ParallelSystemPlugin.UI
         public AboutDialog()
         {
             InitializeComponent();
+            Icon = ParallelSystemPlugin.UI.AppDialog.LoadWindowIcon();
             ResolveDocPaths();
             LoadDocs();
             LoadVersion();

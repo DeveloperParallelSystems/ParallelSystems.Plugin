@@ -186,35 +186,50 @@ namespace ParallelSystemPlugin.Commands
             // Mirror your progress signature requirement//
             //var fittings = pipes; // alias so we can call UpdateSmart(touched, fittings.Count, ...)
           
-            string strDryParam = AppConfig.CurrentConfig.PipeWeightMapParameters.DryWeight;
-            string strWetParam = AppConfig.CurrentConfig.PipeWeightMapParameters.WetWeight;
-            string strCladdingWeightParam = AppConfig.CurrentConfig.PipeWeightMapParameters.CladdingWeight;
-            string strFluidWeightParam = AppConfig.CurrentConfig.PipeWeightMapParameters.FluidWeight;
-            string strInsulationWeightParam = AppConfig.CurrentConfig.PipeWeightMapParameters.InsulationWeight;
-            string strOverallSizeParam = AppConfig.CurrentConfig.PipeWeightMapParameters.ComputedOverallSize;
-            string strTotalWeightParam = AppConfig.CurrentConfig.PipeWeightMapParameters.TotalWeight;
+            string strDryParam = (AppConfig.CurrentConfig.PipeWeightMapParameters.DryWeight ?? string.Empty).Trim();
+            string strWetParam = (AppConfig.CurrentConfig.PipeWeightMapParameters.WetWeight ?? string.Empty).Trim();
+            string strCladdingWeightParam = (AppConfig.CurrentConfig.PipeWeightMapParameters.CladdingWeight ?? string.Empty).Trim();
+            string strFluidWeightParam = (AppConfig.CurrentConfig.PipeWeightMapParameters.FluidWeight ?? string.Empty).Trim();
+            string strInsulationWeightParam = (AppConfig.CurrentConfig.PipeWeightMapParameters.InsulationWeight ?? string.Empty).Trim();
+            string strOverallSizeParam = (AppConfig.CurrentConfig.PipeWeightMapParameters.ComputedOverallSize ?? string.Empty).Trim();
+            string strTotalWeightParam = (AppConfig.CurrentConfig.PipeWeightMapParameters.TotalWeight ?? string.Empty).Trim();
 
             int numDecimals = AppConfig.CurrentConfig.PipeWeightMapParameters.NumOfDecimals;
 
-            //bool haveDry = pipeAndFittings.Any(e => Elements.HasParam(e,strDryParam));
-            //bool haveWet = pipeAndFittings.Any(e => Elements.HasParam(e,strWetParam));
+            var configuredParameters = new List<(string Label, string Name)>();
+            MapPipesCommand.AddConfiguredParameter(configuredParameters, "Dry Parameter", strDryParam);
+            MapPipesCommand.AddConfiguredParameter(configuredParameters, "Wet Parameter", strWetParam);
+            MapPipesCommand.AddConfiguredParameter(configuredParameters, "Cladding Weight", strCladdingWeightParam);
+            MapPipesCommand.AddConfiguredParameter(configuredParameters, "Insulation Weight", strInsulationWeightParam);
+            MapPipesCommand.AddConfiguredParameter(configuredParameters, "Fluid Weight", strFluidWeightParam);
+            MapPipesCommand.AddConfiguredParameter(configuredParameters, "Total Weight", strTotalWeightParam);
+            MapPipesCommand.AddConfiguredParameter(configuredParameters, "Computed Overall Size", strOverallSizeParam);
 
-            bool paramsExist = pipeAndFittings.Any(p =>
-                Elements.HasParam(p, strDryParam) &&
-                Elements.HasParam(p, strWetParam) &&
-                Elements.HasParam(p, strCladdingWeightParam) &&
-                Elements.HasParam(p, strFluidWeightParam) &&
-                Elements.HasParam(p, strInsulationWeightParam) &&
-                Elements.HasParam(p, strOverallSizeParam) &&
-                Elements.HasParam(p, strTotalWeightParam)//
-                );
-
-            if (!paramsExist)//
-            {
-                AppDialog.Info(uiapp, "Pipe Weight",
-                    $"Parameters not found. Pipes must have text parameters: {ParallelSystemsPlugin.Helpers.Config.BuildMapParametersConfig(AppConfig.CurrentConfig.PipeWeightMapParameters)}");
+            if (configuredParameters.Count == 0)
                 return Result.Succeeded;
+
+            IList<Element> pipeTargets = pipes.Cast<Element>().ToList();
+            IList<Element> fittingTargets = fittings.Cast<Element>().ToList();
+
+            if (!MapPipesCommand.EnsureMappingParametersReady(
+                    uiapp,
+                    doc,
+                    "Pipe Weight",
+                    "The mapping was cancelled. Adjust the parameter or the Configuration, then run Pipe Weight again.",
+                    configuredParameters,
+                    ref pipeTargets,
+                    ref fittingTargets,
+                    () => new FilteredElementCollector(doc, view.Id)
+                        .OfCategory(BuiltInCategory.OST_PipeCurves)
+                        .WhereElementIsNotElementType()
+                        .ToElements(),
+                    () => CollectTargetFittings(doc, view.Id).Cast<Element>().ToList(),
+                    out Result preflightResult))
+            {
+                return preflightResult;
             }
+
+            pipeAndFittings = fittingTargets.Concat(pipeTargets).ToList();
 
             int matched = 0, written = 0, skippedNoType = 0, skippedNoSize = 0, skippedNoRow = 0, touched = 0;
 

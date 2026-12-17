@@ -27,6 +27,7 @@ namespace ParallelSystemsPlugin.UI.Dialogs
         public ConfirmApplyRenameSheetDialog(List<SheetFixItem> items)
         {
             InitializeComponent();
+            Icon = ParallelSystemPlugin.UI.AppDialog.LoadWindowIcon();
 
             Items = items;
             FixGrid.ItemsSource = Items;

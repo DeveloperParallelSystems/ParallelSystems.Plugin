@@ -2,7 +2,7 @@
 
 ## Current Internal Build
 
-- Revit plugin version: **1.19.1**
+- Revit plugin version: **1.19.2**
 - Release: **Internal / Unreleased**
 - Monitoring architecture generation: **V2**
 - Production tracker schema: **3**
@@ -10,24 +10,24 @@
 - Supported Revit adapters: **2021 through 2026**
 - Native STEP export: **Revit 2025 and 2026**
 
-The monitoring architecture V2 label is not the Revit plugin release number. Backend and Frontend package metadata can remain 2.0.0 as architecture/application metadata. The user-facing Revit product, Revit assemblies, About screen, and production tracker pluginVersion must identify the plugin as 1.19.1.
+The monitoring architecture V2 label is not the Revit plugin release number. Backend and Frontend package metadata can remain 2.0.0 as architecture/application metadata. The user-facing Revit product, Revit assemblies, About screen, and production tracker pluginVersion must identify the plugin as 1.19.2.
 
 ## Authoritative Version Sources
 
 `ParallelSystems.Plugin/Directory.Build.props` sets:
 
 ```text
-Version                 1.19.1
-AssemblyVersion         1.19.1.0
-FileVersion             1.19.1.0
-InformationalVersion    1.19.1
+Version                 1.19.2
+AssemblyVersion         1.19.2.0
+FileVersion             1.19.2.0
+InformationalVersion    1.19.2
 ```
 
 `IncludeSourceRevisionInInformationalVersion` is false.
 
 `AboutDialog.xaml.cs` reads AssemblyInformationalVersion first, falls back to file/assembly version, removes any +sourceRevision suffix, and trims a final .0 field.
 
-`TimesheetTracker.cs` uses the same assembly informational version, strips a +suffix, trims .0, and sends 1.19.1 in TrackerCheckpointRequest.PluginVersion. It sends SchemaVersion 3 when the tracker is enabled.
+`TimesheetTracker.cs` uses the same assembly informational version, strips a +suffix, trims .0, and sends 1.19.2 in TrackerCheckpointRequest.PluginVersion. It sends SchemaVersion 3 when the tracker is enabled.
 
 ## Project Launch Architecture
 
@@ -39,6 +39,14 @@ InformationalVersion    1.19.1
 
 All native-command differences are confined to `Compatibility/RevitApiCompatibility.cs`. Revit 2022–2026 compile the `SaveAsCloudModel`, `ManageLinks`, and `CopyMonitorSelectLink` postable commands. The Revit 2021 compile excludes the unavailable enum members and reports a manual handoff for cloud saving and Copy/Monitor; it still posts Manage Links. No undocumented command identifiers, keyboard automation, OAuth credentials, or APS project/folder IDs are used.
 
+## Release Focus in 1.19.2
+
+- `PipeSlopeConfig.AcceptedTolerance`, `Config.GetDefaultConfig()`, and `PipeSlopeCheckCommand` default to `0.01` degrees.
+- `Configurations.xaml` places `Number of Decimals:` at the bottom of `Pipe Weight > Map Parameters`.
+- `PipeWeightCommand` reuses `MapPipesCommand.EnsureMappingParametersReady` to preflight, prompt, and create/extend missing Text instance parameter bindings on `Pipes` and `Pipe Fittings`.
+- `MapPipesCommand.ResolveUnconnectedValue` preserves a blank `Unconnected` string (`""`) when `EnableMapping` is unchecked instead of substituting `"Unconnected"`.
+- `AboutDialog`, `ConfirmApplyRenameSheetDialog`, `ProgressWindow`, and `StartupSplashWindow` set `Icon = AppDialog.LoadWindowIcon()`.
+
 ## Release Focus in 1.19.1
 
 - In Revit 2025 and 2026, `PdfRuntime` looks up loaded dependencies in `AssemblyLoadContext.Default` and limits PDF conflict checks to names in `PreferredLoadOrder`. This excludes the unsigned `PdfSharp` reported with DiRoots ProSheets 2.5.0.0 and ignores assemblies in isolated contexts. Signature and location checks still apply to `PdfSharp-gdi` and the other expected PDF libraries. Run `--pdf-compatibility` and `--pdf-conflict` in separate LayoutTests processes to test rendering and rejection of an unsigned same-name assembly.
@@ -425,7 +433,7 @@ The in-dialog Markdown renderer supports headings beginning with `#`, `##`, and 
 Before release:
 
 - Build the target Revit adapter on Windows with the installed Revit API assemblies.
-- Open About and confirm `Version: 1.19.1` with no Git suffix.
+- Open About and confirm `Version: 1.19.2` with no Git suffix.
 - Confirm installed Docs files load.
 - Exercise every active ribbon panel.
 - Test Pipe End Prep with each output configured independently, all outputs blank, a missing parameter, an existing compatible parameter not bound to Pipes, and partial, non-Text, read-only, and type-bound parameters. Confirm blocking cases do not partially update pipe values.

@@ -2,14 +2,14 @@
 
 ## Current Build
 
-- Version: **1.19.1**
+- Version: **1.19.2**
 - Release: **Internal / Unreleased**
 - Supported Revit adapters in this solution: **2021 through 2026**
 - Native Fabrication STEP export: **Revit 2025 and 2026**
 - Monitoring architecture generation: **V2**
 - Monitoring flow: **Revit Plugin -> HTTPS API -> PostgreSQL -> React Web Application**
 
-The public plugin version is 1.19.1. The V2 label used in monitoring and deployment documentation describes the monitoring architecture generation; it is not the Revit plugin release number.
+The public plugin version is 1.19.2. The V2 label used in monitoring and deployment documentation describes the monitoring architecture generation; it is not the Revit plugin release number.
 
 ## Project Launch — 01.1 Project Setup
 
@@ -21,6 +21,13 @@ For a local project, configure the two initial worksets and any additional works
 
 **Complete 01.1** is available only when the active project, required information, naming confirmation, worksharing, configured worksets, cloud worksharing, links, and Grid/Level coordination pass validation. Copy/Monitor may be marked not required only with an explicit reason. Completion records the Revit user, UTC time, and plugin version, but does not hide later compliance failures.
 
+## What Is New in 1.19.2
+
+- **Elevation Check Tolerance:** Default slope tolerance is now `0.01` degrees (including after **Reset to Defaults**).
+- **Pipe Weight:** Moved **Number of Decimals** to the bottom of **Map Parameters**, and **Pipe Weight** now offers to create or assign missing Text instance parameters automatically before mapping.
+- **Pipe End Prep:** Leaving **Unconnected** blank with **Enable Mapping** unchecked now keeps unconnected pipe ends blank instead of writing `"Unconnected"`.
+- **Dialog Branding:** All plugin popup windows now display the Parallel Systems logo.
+
 ## What Is New in 1.19.1
 
 ### BOM PDF export with ProSheets

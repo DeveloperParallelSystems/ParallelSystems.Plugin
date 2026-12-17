@@ -16,7 +16,8 @@ namespace ParallelSystemPlugin.UI
 
         public StartupSplashWindow()
         {
-            InitializeComponent();
+            InitializeComponent();
+            Icon = ParallelSystemPlugin.UI.AppDialog.LoadWindowIcon();
 
             VersionLabel.Text = "Version " + GetDisplayVersion();
 
@@ -83,7 +84,7 @@ namespace ParallelSystemPlugin.UI
                     version = assembly.GetName().Version?.ToString();
 
                 if (string.IsNullOrWhiteSpace(version))
-                    return "1.19.1";
+                    return "1.19.2";
 
                 int suffixIndex = version.IndexOf('+');
                 if (suffixIndex >= 0)
@@ -96,7 +97,7 @@ namespace ParallelSystemPlugin.UI
             }
             catch
             {
-                return "1.19.1";
+                return "1.19.2";
             }
         }
     }
