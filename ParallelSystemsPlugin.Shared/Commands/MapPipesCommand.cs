@@ -85,88 +85,19 @@ namespace ParallelSystemPlugin.Commands
                 return Result.Cancelled;
             }
 
-            var preflight = AnalyzeConfiguredParameters(doc, pipes, branches, configuredParameters);
-
-            var blockingProblems = preflight
-                .Where(x => x.State != MappingParameterState.Usable && !CanAddBinding(x))
-                .ToList();
-
-            if (blockingProblems.Count > 0)
-            {
-                string blockingDetails = string.Join(
-                    "\n",
-                    blockingProblems.Select(FormatPreflightProblem));
-
-                AppDialog.ShowDetailed(
+            if (!EnsureMappingParametersReady(
                     uiapp,
+                    doc,
                     "Pipe End Prep",
-                    "One or more configured mappings cannot be used safely.",
                     "The mapping was cancelled. Adjust the parameter or the Configuration, then run Map Pipe End Prep again.",
-                    blockingDetails,
-                    MessageDialogIcon.Warning);
-
-                return Result.Cancelled;
-            }
-
-            var missingParameters = preflight.Where(CanAddBinding).ToList();
-
-            if (missingParameters.Count > 0)
+                    configuredParameters,
+                    ref pipes,
+                    ref branches,
+                    () => CollectPipes(doc, activeView.Id),
+                    () => CollectBranches(doc, activeView.Id),
+                    out Result preflightResult))
             {
-                string missingList = string.Join(
-                    "\n",
-                    missingParameters.Select(FormatPreflightProblem));
-
-                int choice = AppDialog.Choose(
-                    uiapp,
-                    "Pipe End Prep",
-                    "Missing mapped parameter" + (missingParameters.Count == 1 ? string.Empty : "s"),
-                    "The following Text instance mappings need project parameter bindings.\n\n" +
-                    missingList +
-                    "\n\nCreate or extend the bindings to the listed categories and continue, or cancel and adjust Configurations.",
-                    new[]
-                    {
-                        "Create / assign missing parameter" +
-                        (missingParameters.Count == 1 ? string.Empty : "s") +
-                        " and continue"
-                    },
-                    0);
-
-                if (choice != 0)
-                    return Result.Cancelled;
-
-                if (!TryEnsureMissingMappingParameters(uiapp, doc, missingParameters, out string createError))
-                {
-                    AppDialog.ShowDetailed(
-                        uiapp,
-                        "Pipe End Prep",
-                        "The missing mapping parameters could not be created or assigned.",
-                        "No pipe end-prep values were changed.",
-                        createError,
-                        MessageDialogIcon.Error);
-
-                    return Result.Failed;
-                }
-
-                // Recollect both categories so preflight checks the new bindings on fresh elements.
-                pipes = CollectPipes(doc, activeView.Id);
-                branches = CollectBranches(doc, activeView.Id);
-                preflight = AnalyzeConfiguredParameters(doc, pipes, branches, configuredParameters);
-                var remainingProblems = preflight
-                    .Where(x => x.State != MappingParameterState.Usable)
-                    .ToList();
-
-                if (remainingProblems.Count > 0)
-                {
-                    AppDialog.ShowDetailed(
-                        uiapp,
-                        "Pipe End Prep",
-                        "The mapping parameters are still not ready.",
-                        "No pipe end-prep values were changed.",
-                        string.Join("\n", remainingProblems.Select(FormatPreflightProblem)),
-                        MessageDialogIcon.Error);
-
-                    return Result.Failed;
-                }
+                return preflightResult;
             }
 
             var targets = pipes.Select(pipe => (Element: pipe, IsBranch: false))
@@ -180,9 +111,7 @@ namespace ParallelSystemPlugin.Commands
             var nameCache = new Dictionary<ElementId, string>();
             var cmCache = new Dictionary<ElementId, ConnectorManager>();
             var diameterCache = new Dictionary<ElementId, double?>();
-            string unconnected = pipeConfig.EnableMapping && !string.IsNullOrWhiteSpace(pipeConfig.Unconnected)
-                ? pipeConfig.Unconnected
-                : "Unconnected";
+            string unconnected = ResolveUnconnectedValue(pipeConfig);
 
             var win = new ProgressWindow();
             try
@@ -288,6 +217,11 @@ namespace ParallelSystemPlugin.Commands
                 .ToList();
         }
 
+        internal static string ResolveUnconnectedValue(MapParameters pipeConfig)
+        {
+            return (pipeConfig?.Unconnected ?? string.Empty).Trim();
+        }
+
         internal static (string End1, string End2, string EndPrep) ComputeExpectedEndPrep(
             Document doc,
             Element element,
@@ -302,7 +236,7 @@ namespace ParallelSystemPlugin.Commands
             neighbors = null;
             var ordered = isBranch
                 ? MapBranch(doc, element, config, unconnected, nameCache, cmCache, proximity, out neighbors)
-                : MapPipe(doc, element, nameCache, cmCache, proximity);
+                : MapPipe(doc, element, unconnected, nameCache, cmCache, proximity);
 
             return (
                 ordered.c1Out ?? unconnected,
@@ -311,10 +245,10 @@ namespace ParallelSystemPlugin.Commands
         }
 
         private static (string c1Out, string c2Out, string prepOut) MapPipe(
-            Document doc, Element pipe, Dictionary<ElementId, string> nameCache,
+            Document doc, Element pipe, string unconnected, Dictionary<ElementId, string> nameCache,
             Dictionary<ElementId, ConnectorManager> cmCache, EndPrepProximity proximity)
         {
-            var pair = GetConnectedNames(doc, pipe, nameCache, cmCache, proximity);
+            var pair = GetConnectedNames(doc, pipe, unconnected, nameCache, cmCache, proximity);
             return AlphabeticalReorder(pair.c1Name, pair.c2Name, pair.c1Element, pair.c2Element);
         }
 
@@ -346,7 +280,116 @@ namespace ParallelSystemPlugin.Commands
             return (name1, name2, string.Join("-", new[] { prep1, prep2 }.Where(code => !string.IsNullOrEmpty(code))));
         }
 
-        private static void AddConfiguredParameter(
+        internal static bool EnsureMappingParametersReady(
+            UIApplication uiapp,
+            Document doc,
+            string dialogTitle,
+            string cancelDetail,
+            IList<(string Label, string Name)> configuredParameters,
+            ref IList<Element> pipes,
+            ref IList<Element> fittings,
+            Func<IList<Element>> recollectPipes,
+            Func<IList<Element>> recollectFittings,
+            out Result failureResult)
+        {
+            failureResult = Result.Succeeded;
+
+            if (configuredParameters == null || configuredParameters.Count == 0)
+                return true;
+
+            var preflight = AnalyzeConfiguredParameters(doc, pipes, fittings, configuredParameters);
+
+            var blockingProblems = preflight
+                .Where(x => x.State != MappingParameterState.Usable && !CanAddBinding(x))
+                .ToList();
+
+            if (blockingProblems.Count > 0)
+            {
+                string blockingDetails = string.Join(
+                    "\n",
+                    blockingProblems.Select(FormatPreflightProblem));
+
+                AppDialog.ShowDetailed(
+                    uiapp,
+                    dialogTitle,
+                    "One or more configured mappings cannot be used safely.",
+                    cancelDetail,
+                    blockingDetails,
+                    MessageDialogIcon.Warning);
+
+                failureResult = Result.Cancelled;
+                return false;
+            }
+
+            var missingParameters = preflight.Where(CanAddBinding).ToList();
+
+            if (missingParameters.Count > 0)
+            {
+                string missingList = string.Join(
+                    "\n",
+                    missingParameters.Select(FormatPreflightProblem));
+
+                int choice = AppDialog.Choose(
+                    uiapp,
+                    dialogTitle,
+                    "Missing mapped parameter" + (missingParameters.Count == 1 ? string.Empty : "s"),
+                    "The following Text instance mappings need project parameter bindings.\n\n" +
+                    missingList +
+                    "\n\nCreate or extend the bindings to the listed categories and continue, or cancel and adjust Configurations.",
+                    new[]
+                    {
+                        "Create / assign missing parameter" +
+                        (missingParameters.Count == 1 ? string.Empty : "s") +
+                        " and continue"
+                    },
+                    0);
+
+                if (choice != 0)
+                {
+                    failureResult = Result.Cancelled;
+                    return false;
+                }
+
+                if (!TryEnsureMissingMappingParameters(uiapp, doc, missingParameters, out string createError))
+                {
+                    AppDialog.ShowDetailed(
+                        uiapp,
+                        dialogTitle,
+                        "The missing mapping parameters could not be created or assigned.",
+                        "No parameter values were changed.",
+                        createError,
+                        MessageDialogIcon.Error);
+
+                    failureResult = Result.Failed;
+                    return false;
+                }
+
+                pipes = recollectPipes();
+                fittings = recollectFittings();
+                preflight = AnalyzeConfiguredParameters(doc, pipes, fittings, configuredParameters);
+                var remainingProblems = preflight
+                    .Where(x => x.State != MappingParameterState.Usable)
+                    .ToList();
+
+                if (remainingProblems.Count > 0)
+                {
+                    AppDialog.ShowDetailed(
+                        uiapp,
+                        dialogTitle,
+                        "The mapping parameters are still not ready.",
+                        "No parameter values were changed.",
+                        string.Join("\n", remainingProblems.Select(FormatPreflightProblem)),
+                        MessageDialogIcon.Error);
+
+                    failureResult = Result.Failed;
+                    return false;
+                }
+            }
+
+            return true;
+        }
+
+        internal static void AddConfiguredParameter(
             IList<(string Label, string Name)> parameters,
             string label,
             string name)
@@ -905,12 +948,13 @@ namespace ParallelSystemPlugin.Commands
         private static (string c1Name, string c2Name, Element c1Element, Element c2Element) GetConnectedNames(
             Document doc,
             Element pipe,
+            string unconnected,
             Dictionary<ElementId, string> nameCache,
             Dictionary<ElementId, ConnectorManager> cmCache,
             EndPrepProximity proximity)
         {
-            string startName = "Unconnected";
-            string endName = "Unconnected";
+            string startName = unconnected ?? string.Empty;
+            string endName = unconnected ?? string.Empty;
 
             Element c1Element = null;
             Element c2Element = null;
@@ -1146,7 +1190,7 @@ namespace ParallelSystemPlugin.Commands
             if (Elements.IsPipe(connectedElement))
                 return Elements.Pipes.ConnectedPipeEndPrep;
 
-            if (string.IsNullOrWhiteSpace(name) || name == "Unconnected")
+            if (connectedElement == null || string.IsNullOrWhiteSpace(name) || name == "Unconnected")
                 return null;
 
             string code = Elements.Pipes.GetElementValue(name);

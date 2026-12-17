@@ -22,6 +22,7 @@ namespace ParallelSystemPlugin.UI
         public ProgressWindow()
         {
             InitializeComponent();
+            Icon = ParallelSystemPlugin.UI.AppDialog.LoadWindowIcon();
 
             // ESC to cancel/close
             CommandBindings.Add(new CommandBinding(

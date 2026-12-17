@@ -1,5 +1,12 @@
 ﻿# Changelog
 
+## 1.19.2 - Pipe Weight Parameters, End Prep Blank Handling & Dialog Branding (Internal / Unreleased, 2026-12-17)
+
+- **Elevation Check Default Tolerance:** Updated the default `AcceptedTolerance` in `PipeSlopeConfig`, `Config.GetDefaultConfig()`, and `PipeSlopeCheckCommand` from `0` to `0.01` degrees (also applies when using **Reset to Defaults**).
+- **Pipe Weight Parameters & UI:** Moved **Number of Decimals** to the bottom of **Configurations > Pipe Weight > Map Parameters**, and updated `PipeWeightCommand` to prompt and automatically create/extend missing Text instance parameter bindings on `Pipes` and `Pipe Fittings` (sharing the `MapPipesCommand` preflight and creation flow).
+- **Pipe End Prep Unconnected Handling:** Updated `MapPipesCommand` and `CheckEndPrepMappingCommand` so when **Unconnected** is blank and **Enable Mapping** is unchecked, unconnected pipe ends remain blank (`""`) instead of falling back to `"Unconnected"`.
+- **Dialog Branding:** Applied the Parallel Systems logo (`AppDialog.LoadWindowIcon()`) to `AboutDialog`, `ConfirmApplyRenameSheetDialog`, `ProgressWindow`, and `StartupSplashWindow` so all plugin dialogs display the Parallel Systems icon.
+
 ## 1.19.1 - Procurement, Renaming, End Prep UI & Alignment QA (Internal / Unreleased, 2026-12-16)
 
 - **BOM PDF export in Revit 2025 and 2026** — Fixed a false conflict that could block the Assembly Register and other PDF reports when DiRoots ProSheets had already loaded `PdfSharp.dll`. Parallel Systems uses `PdfSharp-gdi.dll` and still checks its own PDF dependencies.

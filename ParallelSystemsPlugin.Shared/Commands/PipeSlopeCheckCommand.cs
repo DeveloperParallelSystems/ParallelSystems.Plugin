@@ -21,7 +21,7 @@ namespace ParallelSystemPlugin.Commands
     public class PipeSlopeCheckCommand : IExternalCommand
     {
         private static List<double> ALLOWED_ANGLES_DEG = new List<double> { 0.0, 45.0, 90.0 };
-        private static double TOL_DEG = 0;
+        private static double TOL_DEG = 0.01;
         public Result Execute(ExternalCommandData commandData, ref string message, ElementSet elements)
         {
 

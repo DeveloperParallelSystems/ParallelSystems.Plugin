@@ -340,23 +340,23 @@
                             <TextBlock Grid.Row="1" FontSize="15" Text="Wet Parameter:" VerticalAlignment="Center" Margin="0,5"/>
                             <TextBox x:Name="WetParameterTextBox" Grid.Row="1" Grid.Column="1" Margin="5" FontSize="15"/>
 
-                            <TextBlock Grid.Row="2" FontSize="15" Text="Number of Decimals:" VerticalAlignment="Center" Margin="0,5"/>
-                            <TextBox x:Name="PipeWeightNumberDecimalsTextBox" Grid.Row="2" Grid.Column="1" Margin="5" FontSize="15" PreviewTextInput="NumericOnly"/>
+                            <TextBlock Grid.Row="2" FontSize="15" Text="Cladding Weight:" VerticalAlignment="Center" Margin="0,5"/>
+                            <TextBox x:Name="CladdingWeightTextBox" Grid.Row="2" Grid.Column="1" Margin="5" FontSize="15" />
 
-                            <TextBlock Grid.Row="3" FontSize="15" Text="Cladding Weight:" VerticalAlignment="Center" Margin="0,5"/>
-                            <TextBox x:Name="CladdingWeightTextBox" Grid.Row="3" Grid.Column="1" Margin="5" FontSize="15" />
+                            <TextBlock Grid.Row="3" FontSize="15" Text="Insulation Weight:" VerticalAlignment="Center" Margin="0,5"/>
+                            <TextBox x:Name="InsulationWeightTextBox" Grid.Row="3" Grid.Column="1" Margin="5" FontSize="15" />
 
-                            <TextBlock Grid.Row="4" FontSize="15" Text="Insulation Weight:" VerticalAlignment="Center" Margin="0,5"/>
-                            <TextBox x:Name="InsulationWeightTextBox" Grid.Row="4" Grid.Column="1" Margin="5" FontSize="15" />
+                            <TextBlock Grid.Row="4" FontSize="15" Text="Fluid Weight:" VerticalAlignment="Center" Margin="0,5"/>
+                            <TextBox x:Name="FluidWeightTextBox" Grid.Row="4" Grid.Column="1" Margin="5" FontSize="15" />
 
-                            <TextBlock Grid.Row="5" FontSize="15" Text="Fluid Weight:" VerticalAlignment="Center" Margin="0,5"/>
-                            <TextBox x:Name="FluidWeightTextBox" Grid.Row="5" Grid.Column="1" Margin="5" FontSize="15" />
+                            <TextBlock Grid.Row="5" FontSize="15" Text="Total Weight:" VerticalAlignment="Center" Margin="0,5"/>
+                            <TextBox x:Name="TotalWeightTextBox" Grid.Row="5" Grid.Column="1" Margin="5" FontSize="15" />
 
-                            <TextBlock Grid.Row="6" FontSize="15" Text="Total Weight:" VerticalAlignment="Center" Margin="0,5"/>
-                            <TextBox x:Name="TotalWeightTextBox" Grid.Row="6" Grid.Column="1" Margin="5" FontSize="15" />
+                            <TextBlock Grid.Row="6" FontSize="15" Text="Computed Overall Size:" VerticalAlignment="Center" Margin="0,5"/>
+                            <TextBox x:Name="ComputedOverallSizeTextBox" Grid.Row="6" Grid.Column="1" Margin="5" FontSize="15" />
 
-                            <TextBlock Grid.Row="7" FontSize="15" Text="Computed Overall Size:" VerticalAlignment="Center" Margin="0,5"/>
-                            <TextBox x:Name="ComputedOverallSizeTextBox" Grid.Row="7" Grid.Column="1" Margin="5" FontSize="15" />
+                            <TextBlock Grid.Row="7" FontSize="15" Text="Number of Decimals:" VerticalAlignment="Center" Margin="0,5"/>
+                            <TextBox x:Name="PipeWeightNumberDecimalsTextBox" Grid.Row="7" Grid.Column="1" Margin="5" FontSize="15" PreviewTextInput="NumericOnly"/>
 
                         </Grid>
                     </GroupBox>
