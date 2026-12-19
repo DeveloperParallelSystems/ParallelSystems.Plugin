@@ -2,7 +2,7 @@
 
 ## Current Internal Build
 
-- Revit plugin version: **1.19.2**
+- Revit plugin version: **1.19.3**
 - Release: **Internal / Unreleased**
 - Monitoring architecture generation: **V2**
 - Production tracker schema: **3**
@@ -10,24 +10,24 @@
 - Supported Revit adapters: **2021 through 2026**
 - Native STEP export: **Revit 2025 and 2026**
 
-The monitoring architecture V2 label is not the Revit plugin release number. Backend and Frontend package metadata can remain 2.0.0 as architecture/application metadata. The user-facing Revit product, Revit assemblies, About screen, and production tracker pluginVersion must identify the plugin as 1.19.2.
+The monitoring architecture V2 label is not the Revit plugin release number. Backend and Frontend package metadata can remain 2.0.0 as architecture/application metadata. The user-facing Revit product, Revit assemblies, About screen, and production tracker pluginVersion must identify the plugin as 1.19.3.
 
 ## Authoritative Version Sources
 
 `ParallelSystems.Plugin/Directory.Build.props` sets:
 
 ```text
-Version                 1.19.2
-AssemblyVersion         1.19.2.0
-FileVersion             1.19.2.0
-InformationalVersion    1.19.2
+Version                 1.19.3
+AssemblyVersion         1.19.3.0
+FileVersion             1.19.3.0
+InformationalVersion    1.19.3
 ```
 
 `IncludeSourceRevisionInInformationalVersion` is false.
 
 `AboutDialog.xaml.cs` reads AssemblyInformationalVersion first, falls back to file/assembly version, removes any +sourceRevision suffix, and trims a final .0 field.
 
-`TimesheetTracker.cs` uses the same assembly informational version, strips a +suffix, trims .0, and sends 1.19.2 in TrackerCheckpointRequest.PluginVersion. It sends SchemaVersion 3 when the tracker is enabled.
+`TimesheetTracker.cs` uses the same assembly informational version, strips a +suffix, trims .0, and sends 1.19.3 in TrackerCheckpointRequest.PluginVersion. It sends SchemaVersion 3 when the tracker is enabled.
 
 ## Project Launch Architecture
 
@@ -39,6 +39,13 @@ InformationalVersion    1.19.2
 
 All native-command differences are confined to `Compatibility/RevitApiCompatibility.cs`. Revit 2022–2026 compile the `SaveAsCloudModel`, `ManageLinks`, and `CopyMonitorSelectLink` postable commands. The Revit 2021 compile excludes the unavailable enum members and reports a manual handoff for cloud saving and Copy/Monitor; it still posts Manage Links. No undocumented command identifiers, keyboard automation, OAuth credentials, or APS project/folder IDs are used.
 
+## Release Focus in 1.19.3
+
+- `DuplicateAssembliesCommand`, `DuplicateAssembliesDialog`, and `DuplicateAssembliesSummaryDialog` discover assembly groups in the active model view, apply `AssemblyNameReplacementRule` find/replace substitutions outside the final number, and run `AssemblyBatchDuplicationService.ExecuteGroupBatch` with per-instance `TransactionGroup` isolation and ZIP log export.
+- `AssemblyDuplicationEngine` and `AssemblyDestinationLevelService` support group marker reuse (`PreexistingAssemblyTypeIds`), `PipeAccessory` and `MechanicalEquipment` elements, mixed-source-level datums, 3-stage `SubTransaction` copy fallbacks, and tolerance-aware MEP drift correction.
+- `AssemblyDocumentationDuplicationService` omits BOM detail groups and lower-right QR `ImageInstance` elements, applies optional sheet `Revision` assignments (with Per-Sheet numbering handled in `AssemblyGroupPlanningService.CollectRevisionOptions`), copies relative 2D crop/clipping planes (`ApplyRelative2DClippingPlanes`), syncs `OST_Viewers` section markers (`SyncSectionMarkersAndVisibility`), and resolves `:0:INSTANCE:` `PlanarFace` and `LinearCurve` dimension references.
+- `Build/RevitAdapter.Common.targets` (`DeployParallelSystemsPluginToRevit`) preserves `Config\` and `Logs\` folders across deployments.
+
 ## Release Focus in 1.19.2
 
 - `PipeSlopeConfig.AcceptedTolerance`, `Config.GetDefaultConfig()`, and `PipeSlopeCheckCommand` default to `0.01` degrees.
@@ -433,7 +440,7 @@ The in-dialog Markdown renderer supports headings beginning with `#`, `##`, and 
 Before release:
 
 - Build the target Revit adapter on Windows with the installed Revit API assemblies.
-- Open About and confirm `Version: 1.19.2` with no Git suffix.
+- Open About and confirm `Version: 1.19.3` with no Git suffix.
 - Confirm installed Docs files load.
 - Exercise every active ribbon panel.
 - Test Pipe End Prep with each output configured independently, all outputs blank, a missing parameter, an existing compatible parameter not bound to Pipes, and partial, non-Text, read-only, and type-bound parameters. Confirm blocking cases do not partially update pipe values.

@@ -37,6 +37,7 @@
     <!-- Changed by Jhay: Phase 2 assembly independence diagnostic. -->
     <Compile Include="$(MSBuildThisFileDirectory)AssemblyDuplication\AssemblyBatchModels.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)AssemblyDuplication\AssemblyBatchPreflightService.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)AssemblyDuplication\AssemblyGroupPlanningService.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)AssemblyDuplication\AssemblyBatchDuplicationService.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)AssemblyDuplication\AssemblyBatchReport.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)AssemblyDuplication\AssemblyDocumentationModels.cs" />
@@ -147,6 +148,9 @@
     <Compile Include="$(MSBuildThisFileDirectory)UI\Dialogs\DuplicateAssembliesDialog.xaml.cs">
       <DependentUpon>DuplicateAssembliesDialog.xaml</DependentUpon>
     </Compile>
+    <Compile Include="$(MSBuildThisFileDirectory)UI\Dialogs\DuplicateAssembliesSummaryDialog.xaml.cs">
+      <DependentUpon>DuplicateAssembliesSummaryDialog.xaml</DependentUpon>
+    </Compile>
     <Compile Include="$(MSBuildThisFileDirectory)UI\Dialogs\ConfirmApplyRenameSheetDialog.xaml.cs">
       <DependentUpon>ConfirmApplyRenameSheetDialog.xaml</DependentUpon>
     </Compile>
@@ -183,6 +187,10 @@
       <SubType>Designer</SubType>
     </Page>
     <Page Include="$(MSBuildThisFileDirectory)UI\Dialogs\DuplicateAssembliesDialog.xaml">
+      <Generator>MSBuild:Compile</Generator>
+      <SubType>Designer</SubType>
+    </Page>
+    <Page Include="$(MSBuildThisFileDirectory)UI\Dialogs\DuplicateAssembliesSummaryDialog.xaml">
       <Generator>MSBuild:Compile</Generator>
       <SubType>Designer</SubType>
     </Page>

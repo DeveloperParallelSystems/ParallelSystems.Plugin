@@ -1,189 +1,296 @@
 <Window x:Class="ParallelSystemPlugin.UI.DuplicateAssembliesDialog"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="Duplicate Assemblies"
-        Width="1280"
-        Height="720"
-        MinWidth="720"
-        MinHeight="480"
-        WindowStartupLocation="Manual"
-        ResizeMode="CanResizeWithGrip"
-        Background="#F5F6F8"
-        HorizontalContentAlignment="Stretch"
-        VerticalContentAlignment="Stretch">
-    <!-- Changed by Jhay: stretch and paint the complete host client area; only the preview row grows. -->
-    <Grid x:Name="PART_Root"
-          Margin="0"
-          Background="#F5F6F8"
-          HorizontalAlignment="Stretch"
-          VerticalAlignment="Stretch">
+        Title="Parallel Systems | Assembly Duplication — New Run"
+        Width="1320"
+        Height="770"
+        MinWidth="960"
+        MinHeight="620"
+        WindowStartupLocation="CenterScreen"
+        ResizeMode="CanResize"
+        Background="#FFF8F9FA"
+        FontFamily="Segoe UI">
+
+    <Grid Margin="16">
         <Grid.RowDefinitions>
-            <RowDefinition Height="Auto" />
-            <RowDefinition Height="Auto" />
-            <RowDefinition Height="*" />
-            <RowDefinition Height="Auto" />
-            <RowDefinition Height="Auto" />
-            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
         </Grid.RowDefinitions>
 
         <TextBlock Grid.Row="0"
-                   Margin="18,18,18,0"
-                   FontSize="20"
+                   Text="Choose assemblies, destination level, and naming. Nothing is changed until RUN SELECTED."
+                   FontSize="13"
                    FontWeight="SemiBold"
-                   Text="Batch Assembly Duplication Preview" />
+                   Foreground="#FF1F2937"
+                   Margin="0,0,0,12"/>
 
-        <Grid Grid.Row="1" Margin="18,16,18,12">
+        <!-- Row 1: Destination level + Starting target number -->
+        <Grid Grid.Row="1" Margin="0,0,0,10">
             <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="Auto" />
-                <ColumnDefinition Width="180" />
-                <ColumnDefinition Width="24" />
-                <ColumnDefinition Width="Auto" />
-                <ColumnDefinition Width="300" />
-                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="2*"/>
+                <ColumnDefinition Width="16"/>
+                <ColumnDefinition Width="*"/>
             </Grid.ColumnDefinitions>
-            <TextBlock Grid.Column="0" VerticalAlignment="Center" Text="Starting number" />
-            <TextBox x:Name="PART_StartingNumber"
-                     Grid.Column="1"
-                     Margin="10,0,0,0"
-                     Padding="6,4"
-                     Text="0"
-                     TextChanged="OnInputChanged" />
-            <TextBlock Grid.Column="3" VerticalAlignment="Center" Text="Destination level" />
-            <ComboBox x:Name="PART_DestinationLevel"
-                      Grid.Column="4"
-                      Margin="10,0,0,0"
-                      Padding="6,4"
-                      DisplayMemberPath="DisplayName"
-                      SelectionChanged="OnInputChanged" />
+
+            <StackPanel Grid.Column="0">
+                <TextBlock Text="Destination level"
+                           FontSize="12"
+                           FontWeight="SemiBold"
+                           Foreground="#FF374151"
+                           Margin="0,0,0,4"/>
+                <ComboBox x:Name="DestinationLevelComboBox"
+                          Height="30"
+                          FontSize="12"
+                          DisplayMemberPath="DisplayText"
+                          SelectionChanged="OnInputChanged"/>
+            </StackPanel>
+
+            <StackPanel Grid.Column="2">
+                <TextBlock Text="Starting target number"
+                           FontSize="12"
+                           FontWeight="SemiBold"
+                           Foreground="#FF374151"
+                           Margin="0,0,0,4"/>
+                <TextBox x:Name="StartingNumberTextBox"
+                         Height="30"
+                         FontSize="12"
+                         VerticalContentAlignment="Center"
+                         Padding="8,0"
+                         Text="1"
+                         TextChanged="OnInputChanged"/>
+            </StackPanel>
         </Grid>
 
-        <Border Grid.Row="2"
-                Margin="18,0"
-                MinHeight="180"
-                Background="White"
-                BorderBrush="#CDD2D9"
+        <!-- Row 2: Find / Replace / Source base level -->
+        <Grid Grid.Row="2" Margin="0,0,0,10">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="14"/>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="14"/>
+                <ColumnDefinition Width="1.15*"/>
+            </Grid.ColumnDefinitions>
+
+            <StackPanel Grid.Column="0">
+                <TextBlock Text="Find in assembly names (optional)"
+                           FontSize="12"
+                           FontWeight="SemiBold"
+                           Foreground="#FF374151"
+                           Margin="0,0,0,4"/>
+                <TextBox x:Name="FindTextBox"
+                         Height="30"
+                         FontSize="12"
+                         VerticalContentAlignment="Center"
+                         Padding="8,0"
+                         TextChanged="OnInputChanged"/>
+            </StackPanel>
+
+            <StackPanel Grid.Column="2">
+                <TextBlock Text="Replace with (optional)"
+                           FontSize="12"
+                           FontWeight="SemiBold"
+                           Foreground="#FF374151"
+                           Margin="0,0,0,4"/>
+                <TextBox x:Name="ReplaceWithTextBox"
+                         Height="30"
+                         FontSize="12"
+                         VerticalContentAlignment="Center"
+                         Padding="8,0"
+                         TextChanged="OnInputChanged"/>
+            </StackPanel>
+
+            <StackPanel Grid.Column="4">
+                <TextBlock Text="Source base level (required for ambiguous mixed-level groups)"
+                           FontSize="12"
+                           FontWeight="SemiBold"
+                           Foreground="#FF374151"
+                           Margin="0,0,0,4"/>
+                <ComboBox x:Name="SourceBaseLevelComboBox"
+                          Height="30"
+                          FontSize="12"
+                          DisplayMemberPath="DisplayText"
+                          SelectionChanged="OnInputChanged"/>
+            </StackPanel>
+        </Grid>
+
+        <!-- Row 3: Revision + grid prompt -->
+        <StackPanel Grid.Row="3" Margin="0,0,0,10">
+            <Grid Margin="0,0,0,10">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="1.1*"/>
+                    <ColumnDefinition Width="2*"/>
+                </Grid.ColumnDefinitions>
+                <StackPanel Grid.Column="0">
+                    <TextBlock Text="Revision (optional)"
+                               FontSize="12"
+                               FontWeight="SemiBold"
+                               Foreground="#FF374151"
+                               Margin="0,0,0,4"/>
+                    <ComboBox x:Name="RevisionComboBox"
+                              Height="30"
+                              FontSize="12"
+                              DisplayMemberPath="Label"
+                              SelectionChanged="OnInputChanged"/>
+                </StackPanel>
+            </Grid>
+
+            <TextBlock Text="Select only the assemblies to duplicate. Unavailable items cannot be checked; hover for details."
+                       FontSize="12"
+                       Foreground="#FF4B5563"/>
+        </StackPanel>
+
+        <!-- Groups preview grid -->
+        <Border Grid.Row="4"
+                BorderBrush="#FFD1D5DB"
                 BorderThickness="1"
-                CornerRadius="3"
-                HorizontalAlignment="Stretch"
-                VerticalAlignment="Stretch">
-            <DataGrid x:Name="PART_Preview"
+                Background="White">
+            <DataGrid x:Name="GroupsDataGrid"
                       AutoGenerateColumns="False"
-                      IsReadOnly="False"
                       CanUserAddRows="False"
-                      MinColumnWidth="40"
+                      CanUserDeleteRows="False"
+                      CanUserReorderColumns="False"
+                      CanUserResizeRows="False"
+                      RowHeaderWidth="0"
                       HeadersVisibility="Column"
                       GridLinesVisibility="Horizontal"
-                      SelectionMode="Single"
-                      CellEditEnding="OnPreviewCellEditEnding"
-                      ScrollViewer.HorizontalScrollBarVisibility="Disabled"
-                      HorizontalAlignment="Stretch"
-                      VerticalAlignment="Stretch">
+                      HorizontalGridLinesBrush="#FFE5E7EB"
+                      AlternatingRowBackground="#FFF9FAFB"
+                      Background="White"
+                      BorderThickness="0"
+                      FontSize="12"
+                      SelectionMode="Single">
                 <DataGrid.Columns>
-                    <!-- Changed by Jhay: weighted columns remain visible initially and respond proportionally to resizing. -->
-                    <DataGridTextColumn Header="Order" Binding="{Binding Order}" Width="60" IsReadOnly="True" />
-                    <DataGridTextColumn Header="Source" Binding="{Binding SourceName}" Width="3*" IsReadOnly="True" />
-                    <DataGridTextColumn Header="Source Level" Binding="{Binding SourceLevel}" Width="1.25*" IsReadOnly="True" />
-                    <DataGridTextColumn Header="Target" Binding="{Binding TargetName}" Width="3*" IsReadOnly="True" />
-                    <DataGridTextColumn x:Name="PART_AssignedNumberColumn"
-                                        Header="Assigned Number"
-                                        Binding="{Binding AssignedNumber, Mode=TwoWay, UpdateSourceTrigger=LostFocus}"
-                                        Width="1.25*" />
-                    <DataGridTextColumn Header="Status" Binding="{Binding Status}" Width="2*" IsReadOnly="True" />
+                    <DataGridTemplateColumn Header="RUN" Width="62">
+                        <DataGridTemplateColumn.CellTemplate>
+                            <DataTemplate>
+                                <CheckBox HorizontalAlignment="Center"
+                                          VerticalAlignment="Center"
+                                          IsChecked="{Binding IsSelected, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                                          IsEnabled="{Binding IsSelectable}"
+                                          ToolTip="{Binding RowTooltip}"
+                                          Click="OnRowCheckChanged"/>
+                            </DataTemplate>
+                        </DataGridTemplateColumn.CellTemplate>
+                    </DataGridTemplateColumn>
+
+                    <DataGridTextColumn Header="SOURCE ASSEMBLY TYPE"
+                                        Width="2*"
+                                        IsReadOnly="True"
+                                        Binding="{Binding SourceName}">
+                        <DataGridTextColumn.ElementStyle>
+                            <Style TargetType="TextBlock">
+                                <Setter Property="VerticalAlignment" Value="Center"/>
+                                <Setter Property="Padding" Value="6,4"/>
+                                <Setter Property="ToolTip" Value="{Binding RowTooltip}"/>
+                            </Style>
+                        </DataGridTextColumn.ElementStyle>
+                    </DataGridTextColumn>
+
+                    <DataGridTextColumn Header="QTY"
+                                        Width="65"
+                                        IsReadOnly="True"
+                                        Binding="{Binding Quantity}">
+                        <DataGridTextColumn.ElementStyle>
+                            <Style TargetType="TextBlock">
+                                <Setter Property="VerticalAlignment" Value="Center"/>
+                                <Setter Property="HorizontalAlignment" Value="Center"/>
+                            </Style>
+                        </DataGridTextColumn.ElementStyle>
+                    </DataGridTextColumn>
+
+                    <DataGridTextColumn Header="PROPOSED TARGET ASSEMBLY / SHEET NUMBER"
+                                        Width="2*"
+                                        IsReadOnly="True"
+                                        Binding="{Binding ProposedTargetDisplay}">
+                        <DataGridTextColumn.ElementStyle>
+                            <Style TargetType="TextBlock">
+                                <Setter Property="VerticalAlignment" Value="Center"/>
+                                <Setter Property="Padding" Value="6,4"/>
+                                <Setter Property="Foreground" Value="{Binding ProposedForeground}"/>
+                                <Setter Property="ToolTip" Value="{Binding ProposedTooltip}"/>
+                            </Style>
+                        </DataGridTextColumn.ElementStyle>
+                    </DataGridTextColumn>
+
+                    <DataGridTextColumn Header="SOURCE LEVEL"
+                                        Width="185"
+                                        IsReadOnly="True"
+                                        Binding="{Binding SourceLevel}">
+                        <DataGridTextColumn.ElementStyle>
+                            <Style TargetType="TextBlock">
+                                <Setter Property="VerticalAlignment" Value="Center"/>
+                                <Setter Property="Padding" Value="6,4"/>
+                            </Style>
+                        </DataGridTextColumn.ElementStyle>
+                    </DataGridTextColumn>
                 </DataGrid.Columns>
             </DataGrid>
         </Border>
 
-        <TextBlock Grid.Row="3"
-                   Margin="18,12,18,0"
+        <!-- Live validation status line -->
+        <TextBlock x:Name="StatusTextBlock"
+                   Grid.Row="5"
+                   Margin="0,10,0,10"
+                   FontSize="12"
                    TextWrapping="Wrap"
-                   Foreground="#3F4650"
-                   Text="Numbering follows original source order. Only complete target-name conflicts are skipped. Editing an Assigned Number creates a manual anchor for that row and all rows below it." />
+                   Foreground="#FF374151"
+                   Text="Select a destination level and at least one eligible assembly."/>
 
-        <Border x:Name="PART_IssuePanel"
-                Grid.Row="4"
-                Margin="18,10,18,12"
-                Padding="10"
-                Background="#FFF4E5"
-                CornerRadius="3">
-            <!-- Changed by Jhay: errors remain compact until the user explicitly views the report. -->
-            <Grid>
-                <Grid.RowDefinitions>
-                    <RowDefinition Height="Auto" />
-                    <RowDefinition Height="Auto" />
-                </Grid.RowDefinitions>
+        <!-- Footer buttons -->
+        <Grid Grid.Row="6">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="Auto"/>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="Auto"/>
+            </Grid.ColumnDefinitions>
 
-                <Grid Grid.Row="0">
-                    <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="*" />
-                        <ColumnDefinition Width="Auto" />
-                    </Grid.ColumnDefinitions>
-                    <TextBlock x:Name="PART_Issues"
-                               Grid.Column="0"
-                               Margin="0,0,12,0"
-                               VerticalAlignment="Center"
-                               TextWrapping="Wrap"
-                               Foreground="#7A3E00"
-                               Text="Calculating preview." />
-                    <Button x:Name="PART_ViewErrors"
-                            Grid.Column="1"
-                            MinWidth="100"
-                            Padding="10,4"
-                            Content="View Errors"
-                            Visibility="Collapsed"
-                            Click="OnViewErrorsClick" />
-                </Grid>
+            <StackPanel Grid.Column="0" Orientation="Horizontal">
+                <Button x:Name="SelectAllButton"
+                        Content="SELECT ALL"
+                        Width="145"
+                        Height="32"
+                        FontSize="12"
+                        Margin="0,0,10,0"
+                        Click="OnSelectAllClick"/>
+                <Button x:Name="ClearSelectionButton"
+                        Content="CLEAR SELECTION"
+                        Width="165"
+                        Height="32"
+                        FontSize="12"
+                        Click="OnClearSelectionClick"/>
+            </StackPanel>
 
-                <Border x:Name="PART_ErrorDetails"
-                        Grid.Row="1"
-                        Margin="0,10,0,0"
-                        Padding="8"
-                        Background="White"
-                        BorderBrush="#E5B96A"
-                        BorderThickness="1"
-                        CornerRadius="2"
-                        Visibility="Collapsed">
-                    <Grid>
-                        <Grid.RowDefinitions>
-                            <RowDefinition Height="Auto" />
-                            <RowDefinition Height="Auto" />
-                        </Grid.RowDefinitions>
-                        <TextBox x:Name="PART_ErrorText"
-                                 Grid.Row="0"
-                                 MinHeight="100"
-                                 MaxHeight="180"
-                                 Padding="6"
-                                 IsReadOnly="True"
-                                 AcceptsReturn="True"
-                                 TextWrapping="NoWrap"
-                                 VerticalScrollBarVisibility="Auto"
-                                 HorizontalScrollBarVisibility="Auto"
-                                 FontFamily="Consolas"
-                                 Background="#FFFDF8"
-                                 BorderThickness="0" />
-                        <Button x:Name="PART_CopyErrors"
-                                Grid.Row="1"
-                                Margin="0,8,0,0"
-                                Padding="10,4"
-                                HorizontalAlignment="Right"
-                                Content="Copy All Errors"
-                                Click="OnCopyErrorsClick" />
-                    </Grid>
-                </Border>
-            </Grid>
-        </Border>
+            <TextBlock Grid.Column="1"
+                       VerticalAlignment="Center"
+                       HorizontalAlignment="Center"
+                       Margin="16,0"
+                       FontSize="11.5"
+                       Foreground="#FF6B7280"
+                       Text="No automatic Save/Sync. Inspect the generated sheets before manually saving."/>
 
-        <StackPanel Grid.Row="5"
-                    Margin="18,0,18,18"
-                    Orientation="Horizontal"
-                    HorizontalAlignment="Right">
-            <Button Width="100" Margin="0,0,10,0" Padding="8,5" Content="Cancel" IsCancel="True" Click="OnCancelClick" />
-            <Button x:Name="PART_Confirm"
-                    Width="120"
-                    Padding="8,5"
-                    Content="Confirm"
-                    IsDefault="True"
-                    IsEnabled="False"
-                    Click="OnConfirmClick" />
-        </StackPanel>
+            <StackPanel Grid.Column="2" Orientation="Horizontal">
+                <Button x:Name="RunSelectedButton"
+                        Content="RUN SELECTED"
+                        Width="160"
+                        Height="32"
+                        FontSize="12"
+                        FontWeight="SemiBold"
+                        IsEnabled="False"
+                        Margin="0,0,10,0"
+                        Click="OnRunSelectedClick"/>
+                <Button x:Name="CancelButton"
+                        Content="CANCEL"
+                        Width="135"
+                        Height="32"
+                        FontSize="12"
+                        IsCancel="True"
+                        Click="OnCancelClick"/>
+            </StackPanel>
+        </Grid>
     </Grid>
 </Window>

@@ -20,7 +20,8 @@ namespace ParallelSystemsPlugin.AssemblyDuplication
             IReadOnlyDictionary<long, long> targetViewIds,
             long? targetSheetId,
             IReadOnlyDictionary<long, long> sourceToTargetMemberIds,
-            AssemblyDocumentationEvidence evidence)
+            AssemblyDocumentationEvidence evidence,
+            ISet<long> omittedCategoryERootIds = null)
         {
             var failures = new List<string>();
             Check(evidence, failures, "Documentation mapping count",
@@ -95,7 +96,7 @@ namespace ParallelSystemsPlugin.AssemblyDuplication
             }
 
             ValidateSheet(
-                document, source, target, plan, targetViewIds, targetSheetId, evidence, failures);
+                document, source, target, plan, targetViewIds, targetSheetId, evidence, failures, omittedCategoryERootIds);
 
             if (failures.Count > 0)
             {
@@ -774,7 +775,8 @@ namespace ParallelSystemsPlugin.AssemblyDuplication
             IReadOnlyDictionary<long, long> targetViewIds,
             long? targetSheetId,
             AssemblyDocumentationEvidence evidence,
-            ICollection<string> failures)
+            ICollection<string> failures,
+            ISet<long> omittedCategoryERootIds)
         {
             if (plan.Sheet == null)
             {
@@ -907,7 +909,8 @@ namespace ParallelSystemsPlugin.AssemblyDuplication
 
             List<string> expectedAnnotations = plan.CategoryEItems
                 .Where(item => item.Disposition ==
-                    AssemblyDocumentationSheetOwnedItemDisposition.CopyRoot)
+                    AssemblyDocumentationSheetOwnedItemDisposition.CopyRoot &&
+                    (omittedCategoryERootIds == null || !omittedCategoryERootIds.Contains(item.CopyRootId)))
                 .Select(item => item.ContentSignature)
                 .OrderBy(value => value, StringComparer.Ordinal)
                 .ToList();

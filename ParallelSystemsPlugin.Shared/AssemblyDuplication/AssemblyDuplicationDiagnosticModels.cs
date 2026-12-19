@@ -294,7 +294,10 @@ namespace ParallelSystemsPlugin.AssemblyDuplication
 
         private static string Format(double value)
         {
-            return Math.Round(value, 6).ToString("G17", CultureInfo.InvariantCulture);
+            double rounded = Math.Round(value, 6);
+            if (Math.Abs(rounded) < 1e-12)
+                rounded = 0.0;
+            return rounded.ToString("G17", CultureInfo.InvariantCulture);
         }
 
         private static void SetRelativeStart(

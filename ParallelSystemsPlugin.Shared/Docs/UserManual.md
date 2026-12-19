@@ -2,14 +2,14 @@
 
 ## Current Build
 
-- Version: **1.19.2**
+- Version: **1.19.3**
 - Release: **Internal / Unreleased**
 - Supported Revit adapters in this solution: **2021 through 2026**
 - Native Fabrication STEP export: **Revit 2025 and 2026**
 - Monitoring architecture generation: **V2**
 - Monitoring flow: **Revit Plugin -> HTTPS API -> PostgreSQL -> React Web Application**
 
-The public plugin version is 1.19.2. The V2 label used in monitoring and deployment documentation describes the monitoring architecture generation; it is not the Revit plugin release number.
+The public plugin version is 1.19.3. The V2 label used in monitoring and deployment documentation describes the monitoring architecture generation; it is not the Revit plugin release number.
 
 ## Project Launch — 01.1 Project Setup
 
@@ -21,6 +21,12 @@ For a local project, configure the two initial worksets and any additional works
 
 **Complete 01.1** is available only when the active project, required information, naming confirmation, worksharing, configured worksets, cloud worksharing, links, and Grid/Level coordination pass validation. Copy/Monitor may be marked not required only with an explicit reason. Completion records the Revit user, UTC time, and plugin version, but does not hide later compliance failures.
 
+## What Is New in 1.19.3
+
+- **Duplicate Assemblies Overhaul:** Rebuilt the Duplicate Assemblies dialog and batch workflow for active model views, with find/replace naming rules, destination level selection, optional sheet revision assignment (`NO REVISION` or a selected revision), live preview, progress/cancellation, and downloadable batch log archives.
+- **Improved Sheet & View Duplication:** Duplicated assembly sheets now omit BOM detail groups and QR code images, preserve view names and 2D crop/clipping planes, relocate section markers accurately, and resolve plan/elevation dimensions reliably.
+- **Preserved Local Settings:** Deploying plugin updates preserves existing local `Config\` and `Logs\` folders.
+
 ## What Is New in 1.19.2
 
 - **Elevation Check Tolerance:** Default slope tolerance is now `0.01` degrees (including after **Reset to Defaults**).

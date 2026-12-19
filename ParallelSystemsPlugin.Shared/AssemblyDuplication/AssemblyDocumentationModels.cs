@@ -785,6 +785,8 @@ namespace ParallelSystemsPlugin.AssemblyDuplication
         public IList<string> Observations { get; } = new List<string>();
         public IList<AssemblyDuplicationInvariant> Invariants { get; } =
             new List<AssemblyDuplicationInvariant>();
+        public IList<AssemblyDocumentationRepairItem> Repairs { get; } =
+            new List<AssemblyDocumentationRepairItem>();
     }
 
     internal sealed class AssemblyDocumentationResult
