@@ -10,6 +10,9 @@ namespace ParallelSystemsPlugin.AutoSheet
 {
     public sealed partial class SheetLayoutService
     {
+        private const double PlanMarkerTailPastCrossingMm = 16;
+        private const double PlanMarkerTailToleranceMm = 1;
+
         private double CutCoordinate(Marker marker)
         {
             var plan = targets["plan"].View;
@@ -169,10 +172,10 @@ namespace ParallelSystemsPlugin.AutoSheet
             foreach (var m in markers.OrderBy(m => m.Vertical))
             {
                 var cross = markers.Single(other => other.Vertical != m.Vertical);
-                double goal = CutCoordinate(cross) - Mm(8 * scale);
+                double goal = CutCoordinate(cross) - Mm(PlanMarkerTailPastCrossingMm * scale);
                 var before = TailExtent(m);
                 double extension = Math.Max(0, before.tail - goal);
-                if (extension <= Mm(scale)) continue;
+                if (extension <= Mm(PlanMarkerTailToleranceMm * scale)) continue;
                 if (extension > Mm(105 * scale)) throw new InvalidOperationException("Tail extension exceeds 105 paper mm.");
                 ModelBounds(m.Source, out var ids);
                 var annotations = AnnotationIds(m.Source);
@@ -203,7 +206,8 @@ namespace ParallelSystemsPlugin.AutoSheet
                 if (modelEdge - nearest < Mm(PlanMarkerGapMm * scale) - 1e-7)
                     throw new InvalidOperationException(m.Source.Name + $" marker graphics are less than {PlanMarkerGapMm} paper mm from Plan Detail geometry.");
                 var cross = markers.Single(other => other.Vertical != m.Vertical);
-                if (TailExtent(m).tail > CutCoordinate(cross) - Mm(7 * scale))
+                double minimumPastCrossing = Mm((PlanMarkerTailPastCrossingMm - PlanMarkerTailToleranceMm) * scale);
+                if (TailExtent(m).tail > CutCoordinate(cross) - minimumPastCrossing)
                     throw new InvalidOperationException("Original section crop tails do not extend past their crossing.");
             }
         }
@@ -273,6 +277,13 @@ namespace ParallelSystemsPlugin.AutoSheet
             if (points.Count == 0) throw new InvalidOperationException("Assembly has no measurable geometry.");
             double bottom = points.Min(p => p.DotProduct(left.UpDirection)), top = points.Max(p => p.DotProduct(left.UpDirection));
             double x0 = points.Min(p => p.DotProduct(left.RightDirection)), x1 = points.Max(p => p.DotProduct(left.RightDirection));
+            double vicinity = Math.Max(Mm(500), (top - bottom) * .5);
+            const double offsetMm = 30, toleranceMm = .8;
+            double TargetHeight(int drawingScale) => top + Mm(offsetMm * drawingScale);
+            bool IsAtTargetHeight(double y, int drawingScale) =>
+                Math.Abs(y - TargetHeight(drawingScale)) <= Mm(toleranceMm * drawingScale);
+            double target = TargetHeight(scale), tolerance = Mm(toleranceMm * scale);
+
             bool Matches(Element e, bool paired)
             {
                 if (!MarkerCategory(e)) return false;
@@ -281,8 +292,10 @@ namespace ParallelSystemsPlugin.AutoSheet
                 bool name = string.Equals(e.Name, plan.Name, StringComparison.OrdinalIgnoreCase) || string.Equals(e.Name, "X", StringComparison.OrdinalIgnoreCase);
                 bool hidden = e.IsHidden(left) || left.GetCategoryHidden(e.Category.Id);
                 var b = Bounds(e.get_BoundingBox(left), left);
-                double pad = Math.Max(Mm(500), (top - bottom) * .5);
-                bool near = b != null && b.X >= x0 - pad && b.X <= x1 + pad && b.Y >= bottom - pad && b.Y <= top + pad;
+                // Previously positioned markers can sit above the discovery vicinity.
+                bool near = b != null && b.X >= x0 - vicinity && b.X <= x1 + vicinity
+                    && ((b.Y >= bottom - vicinity && b.Y <= top + vicinity) ||
+                        (hidden && name && AutomaticScales.Any(candidateScale => IsAtTargetHeight(b.Y, candidateScale))));
                 bool horizontal = near && b.Width > b.Height;
                 if (paired) return name || linked == plan.Id || (hidden && horizontal &&
                     new[] { "section", "detail", "marker", "viewer" }.Any(s => e.Name.ToLowerInvariant().Contains(s)) &&
@@ -304,25 +317,25 @@ namespace ParallelSystemsPlugin.AutoSheet
             bool wasHidden = marker.IsHidden(left), categoryHidden = left.GetCategoryHidden(marker.Category.Id);
             var before = Bounds(marker.get_BoundingBox(left), left);
             double y = before?.Y ?? (plan.Origin - left.Origin).DotProduct(left.UpDirection);
-            double vicinity = Math.Max(Mm(500), (top - bottom) * .5);
-            double target = top + Mm(30 * scale), delta = target - y;
-            // A previously corrected marker may be 750 model mm above the
-            // assembly at 1:25, outside the original 500 mm discovery vicinity.
-            // Also accept the supported scales' target band for scale changes.
-            bool atLayoutHeight = Math.Abs(y - target) <= Mm(.8 * scale)
-                || (y >= top + Mm(30 * 20) - Mm(.8 * 25)
-                    && y <= top + Mm(30 * 25) + Mm(.8 * 25));
+            double delta = target - y;
+            double lowestLayoutHeight = top + Mm((offsetMm - toleranceMm) * AutomaticScales.Min());
+            double highestLayoutHeight = top + Mm((offsetMm + toleranceMm) * AutomaticScales.Max());
+            bool atLayoutHeight = Math.Abs(delta) <= tolerance || (y >= lowestLayoutHeight && y <= highestLayoutHeight);
             if (before == null && !atLayoutHeight && (y < bottom - vicinity || y > top + vicinity))
                 throw new InvalidOperationException("Unmeasurable X graphic; Plan Detail origin is outside the assembly neighborhood.");
-            if (Math.Abs(delta) > Mm(180 * scale)) throw new InvalidOperationException("Hidden X marker move exceeds 180 paper mm.");
+            // Returning from 1:100 to 1:10 requires a 270 paper mm move.
+            bool atPreviousLayoutHeight = (wasHidden || categoryHidden) &&
+                AutomaticScales.Any(candidateScale => IsAtTargetHeight(y, candidateScale));
+            if (Math.Abs(delta) > Mm(180 * scale) && !atPreviousLayoutHeight)
+                throw new InvalidOperationException("Hidden X marker move exceeds 180 paper mm.");
             ModelBounds(plan, out var modelIds); var annotationIds = AnnotationIds(plan);
-            if (Math.Abs(delta) > Mm(.8 * scale))
+            if (Math.Abs(delta) > tolerance)
             {
                 ElementTransformUtils.MoveElement(doc, marker.Id, left.UpDirection.Normalize() * delta); doc.Regenerate();
             }
             double after = before == null ? (plan.Origin - left.Origin).DotProduct(left.UpDirection)
                 : (Bounds(marker.get_BoundingBox(left), left) ?? throw new InvalidOperationException("Lost hidden marker bounds.")).Y;
-            if (Math.Abs(after - target) > Mm(.8 * scale) || marker.IsHidden(left) != wasHidden || left.GetCategoryHidden(marker.Category.Id) != categoryHidden)
+            if (Math.Abs(after - target) > tolerance || marker.IsHidden(left) != wasHidden || left.GetCategoryHidden(marker.Category.Id) != categoryHidden)
                 throw new InvalidOperationException("Hidden X marker position or visibility could not be preserved.");
             ModelBounds(plan, out var nowIds);
             if (!modelIds.IsSubsetOf(nowIds) || !annotationIds.IsSubsetOf(AnnotationIds(plan)))

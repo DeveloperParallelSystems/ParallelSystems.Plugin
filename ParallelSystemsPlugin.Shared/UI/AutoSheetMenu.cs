@@ -13,7 +13,7 @@ namespace ParallelSystemsPlugin.UI
                 typeof(AutoSheetLayoutCommand).FullName) {
                 AvailabilityClassName = typeof(AutoSheetLayoutAvailability).FullName,
                 ToolTip = "Arrange the active assembly sheet, its section markers and view titles.",
-                LongDescription = "Fits Plan Detail, Elevation Front, Elevation Left and 3D Ortho at 1:20 or 1:25, protects sheet tables and leaves space for dimensions. Requires Revit 2024 or later.",
+                LongDescription = "Fits Plan Detail, Elevation Front, Elevation Left and 3D Ortho at 1:10, 1:20, 1:25, 1:50, or 1:100, protects sheet tables and leaves space for dimensions. Requires Revit 2024 or later.",
                 Image = Icon(16), LargeImage = Icon(32)
             };
             panel.AddItem(data);

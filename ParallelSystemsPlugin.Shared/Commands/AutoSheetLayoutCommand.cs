@@ -24,12 +24,19 @@ namespace ParallelSystemsPlugin.Commands
                 VerificationText = "Front marker was already mirrored manually or by an older Layout (preserve it)",
                 CommonButtons = TaskDialogCommonButtons.Cancel
             };
-            dialog.AddCommandLink(TaskDialogCommandLinkId.CommandLink1, "Automatic scale", "Try 1:20, then 1:25. Use saved sheet preferences where available.");
+            dialog.AddCommandLink(TaskDialogCommandLinkId.CommandLink1, "Automatic scale", "Try 1:10, 1:20, 1:25, 1:50, and 1:100 in order. Try saved sheet preferences first where available.");
             dialog.AddCommandLink(TaskDialogCommandLinkId.CommandLink2, "Use 1:20");
             dialog.AddCommandLink(TaskDialogCommandLinkId.CommandLink3, "Use 1:25");
-            var choice = dialog.Show();
-            if (choice != TaskDialogResult.CommandLink1 && choice != TaskDialogResult.CommandLink2 && choice != TaskDialogResult.CommandLink3) return Result.Cancelled;
-            int? scale = choice == TaskDialogResult.CommandLink2 ? 20 : choice == TaskDialogResult.CommandLink3 ? 25 : (int?)null;
+            dialog.AddCommandLink(TaskDialogCommandLinkId.CommandLink4, "Use 1:100");
+            int? scale;
+            switch (dialog.Show())
+            {
+                case TaskDialogResult.CommandLink1: scale = null; break;
+                case TaskDialogResult.CommandLink2: scale = 20; break;
+                case TaskDialogResult.CommandLink3: scale = 25; break;
+                case TaskDialogResult.CommandLink4: scale = 100; break;
+                default: return Result.Cancelled;
+            }
             try
             {
                 var result = new AutoSheet.SheetLayoutService(doc).Run(sheet, scale,

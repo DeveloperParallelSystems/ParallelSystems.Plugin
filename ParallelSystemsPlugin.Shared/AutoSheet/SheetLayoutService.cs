@@ -20,6 +20,8 @@ namespace ParallelSystemsPlugin.AutoSheet
     /// <summary>Native port of Home.dyn's accepted original-marker layout workflow.</summary>
     public sealed partial class SheetLayoutService
     {
+        private static readonly int[] AutomaticScales = { 10, 20, 25, 50, 100 };
+
         private readonly Document doc;
         private ViewSheet sheet;
         private Dictionary<string, Target> targets;
@@ -48,8 +50,8 @@ namespace ParallelSystemsPlugin.AutoSheet
             if (doc.IsReadOnly || doc.IsModifiable) throw new InvalidOperationException("The project must be editable with no active transaction.");
             if (activeSheet == null || !activeSheet.Document.Equals(doc) || activeSheet.IsPlaceholder)
                 throw new InvalidOperationException("Open an assembly sheet before running Layout.");
-            if (requestedScale.HasValue && requestedScale != 20 && requestedScale != 25)
-                throw new ArgumentOutOfRangeException(nameof(requestedScale), "Choose 1:20 or 1:25.");
+            if (requestedScale.HasValue && requestedScale != 20 && requestedScale != 25 && requestedScale != 100)
+                throw new ArgumentOutOfRangeException(nameof(requestedScale), "Choose 1:20, 1:25, or 1:100.");
             sheet = activeSheet;
             targets = DiscoverTargets();
             markers = DiscoverMarkers();
@@ -57,9 +59,12 @@ namespace ParallelSystemsPlugin.AutoSheet
             // EditFamily must happen before starting a document transaction.
             obstacles = ReadObstacles();
             var result = new SheetLayoutResult { SheetNumber = sheet.SheetNumber };
-            // Retain the explicitly accepted sheet-specific preference from Home.dyn.
-            int[] scales = requestedScale.HasValue ? new[] { requestedScale.Value }
-                : sheet.SheetNumber == "ATSYD3-B310-HL-RR01-TCSF-292" ? new[] { 25 } : new[] { 20, 25 };
+            IEnumerable<int> scales = AutomaticScales;
+            if (requestedScale.HasValue)
+                scales = new[] { requestedScale.Value };
+            // Try the sheet-specific preference from Home.dyn before the other scales.
+            else if (sheet.SheetNumber == "ATSYD3-B310-HL-RR01-TCSF-292")
+                scales = new[] { 25 }.Concat(AutomaticScales.Where(scale => scale != 25));
             foreach (int scale in scales)
             foreach (double gap in new[] { 5.0, 3.0, 2.0 })
             {

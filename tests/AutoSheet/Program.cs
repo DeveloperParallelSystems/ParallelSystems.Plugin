@@ -61,7 +61,7 @@ internal static class Program
         var b = new List<LayoutPart> { new LayoutPart("inside empty area", new LayoutRect(2, 2, 3, 3)) };
         Check(!Collides(a, b, Mm(2)), "Empty space inside L-shaped marker envelopes remains usable");
         Check(Collides(a, Translate(b, -1.5, 0), Mm(2)), "Actual marker tail collisions are rejected");
-        foreach (int scale in new[] { 20, 25 })
+        foreach (int scale in new[] { 10, 20, 25, 50, 100 })
         foreach (double overhangMm in new[] { -2.0, 0.0, 3.0 })
         {
             double modelEdge = 12, cut = 10;

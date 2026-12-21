@@ -31,10 +31,10 @@ the hidden X marker in Elevation Left or other view graphics.
 The hidden Plan Detail/X marker in Elevation Left is prepared on every attempt,
 before Plan Detail markers and viewport fitting. Its existing target remains
 30 paper mm above the assembly, with hidden/category visibility preserved. The
-origin fallback accepts the already-corrected height at both supported scales
-so repeated runs and scale changes do not reject it as outside the assembly
-neighborhood. Verify it using Reveal Hidden Elements after the first run, a
-repeat run, and a change between 1:20 and 1:25; it must remain hidden normally.
+origin fallback accepts previously corrected heights across the automatic
+scales (1:10, 1:20, 1:25, 1:50, and 1:100). Verify it using Reveal Hidden
+Elements after the first run, a repeat run, and a scale change from 1:100.
+The marker should remain hidden in the normal view.
 
 ## Revit 2025 checks
 
@@ -45,6 +45,7 @@ Use a disposable copy of the restored original sheet
 1. Run Layout at 1:25 with the legacy-mirror option unchecked. Confirm Front is
    mirrored, Left is preserved, and source content remains visible. Confirm
    marker heads and crossing tails visually, including any detached 2D grips.
+   The crop tails target 16 paper mm past the crossing, with a 15 mm minimum.
 2. Run again at 1:25; Front must not flip back and marker lengths must not grow.
 3. Switch to 1:20 and back to 1:25; confirm content, tails and paper clearances
    remain valid and the fit uses the prepared marker footprints.
@@ -56,6 +57,10 @@ Use a disposable copy of the restored original sheet
    correction history, crop sizes, scales and viewport locations all roll back.
 7. Test oversized source crops with model and annotation content near the ends;
    shortening must preserve that content and subsequent runs must remain stable.
+8. On a disposable sheet that fits at 1:10 and has no saved scale preference,
+   run **Use 1:100** and confirm all four views use that scale. Repeat the run,
+   then switch to Automatic and confirm it selects 1:10. The hidden X marker
+   should stay hidden and end up 30 paper mm above the assembly.
 
 The console AutoSheet tests exercise packing and collision detection; they do
 not validate Revit marker graphics or Extensible Storage transaction behavior.
