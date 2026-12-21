@@ -16,6 +16,9 @@ namespace ParallelSystemsPlugin.AssemblyDuplication
         public double DeltaZ { get; set; }
         public double SourceAssemblyOffset { get; set; }
         public Transform TargetTransform { get; set; }
+        public IDictionary<long, Level> SourceMemberLevels { get; } =
+            new Dictionary<long, Level>();
+        public bool MixedSourceLevels { get; set; }
         // Changed by Jhay: retain typed insulation-host evidence for post-copy validation.
         public IList<PipeInsulationHostPlan> PipeInsulations { get; } =
             new List<PipeInsulationHostPlan>();
@@ -31,6 +34,12 @@ namespace ParallelSystemsPlugin.AssemblyDuplication
 
         public int PassCount { get; private set; }
         public IReadOnlyList<string> Failures => failures;
+
+        public void Reset()
+        {
+            PassCount = 0;
+            failures.Clear();
+        }
 
         public void Check(
             bool passed,
@@ -92,7 +101,8 @@ namespace ParallelSystemsPlugin.AssemblyDuplication
             Document document,
             AssemblyInstance source,
             IReadOnlyCollection<ElementId> sourceMemberIds,
-            Level destinationLevel)
+            Level destinationLevel,
+            ElementId sourceBaseLevelId = null)
         {
             if (document == null)
                 throw new ArgumentNullException(nameof(document));
@@ -103,18 +113,16 @@ namespace ParallelSystemsPlugin.AssemblyDuplication
 
             var plan = new AssemblyDestinationLevelPlan();
             var sourceMemberValues = new HashSet<long>(sourceMemberIds.Select(Id));
-            var resolved = new List<Level>();
+            var resolved = new Dictionary<long, Level>();
             foreach (ElementId id in sourceMemberIds)
             {
                 Element member = document.GetElement(id);
                 if (member == null)
                     throw new InvalidOperationException("Source production member " + Id(id) + " is unavailable.");
 
-                EnsureSupported(member);
-#if REVIT2025
+                EnsureSupported(member, sourceMemberValues, source);
                 if (IsFrameCandidate(member))
                     AppendLevelParameterDiagnostics(document, member, "Source frame", plan.Observations);
-#endif
                 // Changed by Jhay: capture the source fitting API/parameter evidence before behavior changes.
                 if (IsPipeFitting(member))
                     AppendLevelParameterDiagnostics(document, member, "Source", plan.Observations);
@@ -130,22 +138,58 @@ namespace ParallelSystemsPlugin.AssemblyDuplication
                         ") has no safely resolvable reference level.");
                 }
 
-                resolved.Add(level);
+                long memberKey = Id(id);
+                plan.SourceMemberLevels[memberKey] = level;
+                resolved[Id(level.Id)] = level;
             }
 
-            List<Level> distinct = resolved
-                .GroupBy(level => Id(level.Id))
-                .Select(group => group.First())
+            List<Level> distinct = resolved.Values
+                .OrderBy(item => item.ProjectElevation)
+                .ThenBy(item => item.Name, StringComparer.OrdinalIgnoreCase)
                 .ToList();
-            if (distinct.Count != 1)
+            if (distinct.Count == 0)
             {
                 throw new InvalidOperationException(
-                    "The selected assembly uses multiple production reference levels (" +
-                    string.Join(", ", distinct.Select(level => level.Name)) +
-                    "). This bounded test requires one unambiguous source reference level.");
+                    "Source assembly '" + source.AssemblyTypeName + "' has no verified production reference level.");
             }
 
-            Level sourceLevel = distinct[0];
+            Level sourceLevel;
+            if (distinct.Count == 1)
+            {
+                sourceLevel = distinct[0];
+            }
+            else
+            {
+                plan.MixedSourceLevels = true;
+                long nativeLevelId = Id(source.LevelId);
+                if (sourceBaseLevelId != null && !RevitApiCompatibility.IsInvalidElementId(sourceBaseLevelId))
+                {
+                    sourceLevel = document.GetElement(sourceBaseLevelId) as Level;
+                    if (sourceLevel == null || !sourceLevel.IsValidObject)
+                    {
+                        throw new InvalidOperationException(
+                            "Reviewed mixed-level source base level does not resolve to a live Revit Level.");
+                    }
+                    plan.Observations.Add(
+                        "MIXED SOURCE LEVELS | assembly " + Id(source.Id) + " | user datum '" +
+                        sourceLevel.Name + "' (" + Id(sourceLevel.Id) + ").");
+                }
+                else if (resolved.TryGetValue(nativeLevelId, out Level nativeLevel))
+                {
+                    sourceLevel = nativeLevel;
+                    plan.Observations.Add(
+                        "MIXED SOURCE LEVELS | assembly " + Id(source.Id) + " | native datum '" +
+                        sourceLevel.Name + "' (" + Id(sourceLevel.Id) + ").");
+                }
+                else
+                {
+                    throw new InvalidOperationException(
+                        "MIXED SOURCE LEVELS | assembly '" + source.AssemblyTypeName + "' spans multiple levels (" +
+                        string.Join(", ", distinct.Select(level => level.Name)) +
+                        "). Choose Source base level in the duplication dialog.");
+                }
+            }
+
             double deltaZ = destinationLevel.ProjectElevation - sourceLevel.ProjectElevation;
             Transform sourceTransform = source.GetTransform();
             Transform targetTransform = Transform.CreateTranslation(new XYZ(0, 0, deltaZ))
@@ -164,7 +208,8 @@ namespace ParallelSystemsPlugin.AssemblyDuplication
             IReadOnlyList<ElementId> sourceIds,
             IReadOnlyList<ElementId> targetIds,
             AssemblyDestinationLevelPlan plan,
-            IList<string> observations)
+            IList<string> observations,
+            bool copiedAtDestination = false)
         {
             if (sourceIds.Count != targetIds.Count)
                 throw new InvalidOperationException("Source/copy production-member counts differ before destination-level movement.");
@@ -183,14 +228,14 @@ namespace ParallelSystemsPlugin.AssemblyDuplication
             {
                 Element source = document.GetElement(sourceIds[index]);
                 Element target = document.GetElement(targetIds[index]);
-                EnsureSupported(target);
+                EnsureSupported(target, targetMemberValues, null);
                 sourceEvidence[Id(target.Id)] = WorldEvidence.Capture(source);
                 sourceConnections[Id(source.Id)] = ConnectorEvidence.Capture(source, sourceMemberValues);
-                if (IsPipeFitting(target))
+                if (IsPipeFitting(target) || IsPipeAccessory(target))
                 {
                     AppendLevelParameterDiagnostics(document, target, "Copied before move", observations);
                     AppendFittingStageEvidence(document, target, "before any level changes", observations);
-                    if (!CanSetReferenceLevel(target))
+                    if (!CanSetReferenceLevel(target) && GetHostedProductionOwner(source) == null)
                         networkDrivenTargetIds.Add(Id(target.Id));
                 }
             }
@@ -218,22 +263,44 @@ namespace ParallelSystemsPlugin.AssemblyDuplication
             // Changed by Jhay: reassociate writable members before the one common physical translation.
             for (int index = 0; index < targetIds.Count; index++)
             {
+                Element source = document.GetElement(sourceIds[index]);
                 Element target = document.GetElement(targetIds[index]);
                 if (target is PipeInsulation)
                     continue;
 
-#if REVIT2025
-                if (IsFrameCandidate(target))
+                if (GetHostedProductionOwner(source) != null)
                 {
-                    MoveLevelBasedFrame(
+                    observations.Add(
+                        "HOSTED ACCESSORY | " + Id(source.Id) + " -> " + Id(target.Id) +
+                        " | travels with copied host.");
+                    continue;
+                }
+
+                if (GetLevelHost(source) != null)
+                {
+                    Level targetLevelHost = GetLevelHost(target);
+                    if (targetLevelHost == null || Id(targetLevelHost.Id) != Id(plan.DestinationLevel.Id))
+                    {
+                        throw new InvalidOperationException(
+                            "Level-hosted accessory " + Id(target.Id) + " did not resolve to destination level '" +
+                            plan.DestinationLevel.Name + "'.");
+                    }
+                    observations.Add(
+                        "LEVEL-HOSTED ACCESSORY | " + Id(source.Id) + " -> " + Id(target.Id) +
+                        " | native host '" + targetLevelHost.Name + "'.");
+                    continue;
+                }
+
+                if (IsFrameCandidate(target) || CanReassociateByLevel(target))
+                {
+                    MoveLevelBasedMember(
                         document,
-                        document.GetElement(sourceIds[index]) as FamilyInstance,
+                        source as FamilyInstance,
                         target as FamilyInstance,
                         plan,
                         observations);
                     continue;
                 }
-#endif
 
                 bool referenceLevelWasSet = TrySetReferenceLevel(
                     target,
@@ -250,8 +317,20 @@ namespace ParallelSystemsPlugin.AssemblyDuplication
                         plan.DestinationLevel.Name + "'.");
                 }
 
-                if (!referenceLevelWasSet && !IsPipeFitting(target))
-                    throw new InvalidOperationException("Only a copied Pipe Fitting may use network-driven destination placement.");
+                if (!referenceLevelWasSet && !(IsPipeFitting(target) || IsPipeAccessory(target)))
+                    throw new InvalidOperationException("Only a copied Pipe Fitting or Pipe Accessory may use network-driven destination placement.");
+
+                if (referenceLevelWasSet && !(target is Pipe))
+                {
+                    Parameter offsetParam = FindOffsetParameter(target);
+                    double? sourceOffset = ReadOffset(source);
+                    if (offsetParam != null && !offsetParam.IsReadOnly && sourceOffset.HasValue)
+                    {
+                        double expectedOffset = MappedDestinationOffset(plan, Id(source.Id), sourceOffset.Value);
+                        offsetParam.Set(expectedOffset);
+                        document.Regenerate();
+                    }
+                }
 
                 observations.Add(
                     "LEVEL REASSOCIATION | member " + Id(sourceIds[index]) + " -> " + Id(target.Id) +
@@ -276,18 +355,30 @@ namespace ParallelSystemsPlugin.AssemblyDuplication
                 insulationEvidenceByTarget,
                 "before common network translation",
                 observations);
-#if REVIT2025
-            List<ElementId> translationIds = targetIds.ToList();
-            // Frames are already at their verified destination after level/offset
-            // reassociation. Never apply the common pipe-network delta twice.
-            translationIds = translationIds
-                .Where(id => !IsFrameCandidate(document.GetElement(id)))
-                .ToList();
-            if (translationIds.Count > 0)
-                ElementTransformUtils.MoveElements(document, translationIds, translation);
-#else
-            ElementTransformUtils.MoveElements(document, targetIds.ToList(), translation);
-#endif
+            if (!copiedAtDestination && Math.Abs(plan.DeltaZ) > Tolerance)
+            {
+                List<ElementId> translationIds = new List<ElementId>();
+                for (int index = 0; index < targetIds.Count; index++)
+                {
+                    Element source = document.GetElement(sourceIds[index]);
+                    Element target = document.GetElement(targetIds[index]);
+                    if (target is PipeInsulation ||
+                        GetHostedProductionOwner(source) != null ||
+                        GetLevelHost(source) != null ||
+                        IsFrameCandidate(target) ||
+                        CanReassociateByLevel(target))
+                    {
+                        continue;
+                    }
+                    translationIds.Add(target.Id);
+                }
+                if (translationIds.Count > 0)
+                    ElementTransformUtils.MoveElements(document, translationIds, translation);
+            }
+            else if (copiedAtDestination)
+            {
+                observations.Add("WHOLE COPY MOVE SKIP | native copy already at verified destination deltaZ " + Format(plan.DeltaZ));
+            }
             LogAllPipeFittingStages(
                 document,
                 targetIds,
@@ -423,12 +514,14 @@ namespace ParallelSystemsPlugin.AssemblyDuplication
                     plan.Validation.Check(true, sourceId, targetId, "connector topology", "mapped connector graph preserved", observations);
                 }
 
-                if (!(target is PipeInsulation))
+                if (!(target is PipeInsulation) && GetHostedProductionOwner(source) == null)
                     ValidateFinalOffset(source, target, plan, observations);
 
                 if (!(target is PipeInsulation))
                 {
-                    Level effectiveLevel = ResolvePrimaryReferenceLevel(document, target);
+                    Level effectiveLevel = GetHostedProductionOwner(source) != null
+                        ? ResolvePrimaryReferenceLevel(document, document.GetElement(targetBySource[Id(GetHostedProductionOwner(source).Id)]))
+                        : ResolvePrimaryReferenceLevel(document, target);
                     bool levelPassed = effectiveLevel == null
                         ? networkDrivenTargetIds.Contains(targetId)
                         : Id(effectiveLevel.Id) == Id(plan.DestinationLevel.Id);
@@ -535,31 +628,165 @@ namespace ParallelSystemsPlugin.AssemblyDuplication
             }
         }
 
-        private static void EnsureSupported(Element element)
+        private static void EnsureSupported(
+            Element element,
+            ISet<long> assemblyMemberIds = null,
+            AssemblyInstance sourceAssembly = null)
         {
             if (element is Pipe || element is PipeInsulation)
                 return;
 
-#if REVIT2025
             if (IsFrameCandidate(element))
             {
                 EnsureFrameSupported(element as FamilyInstance);
                 return;
             }
-#endif
+
             var family = element as FamilyInstance;
-            if (family != null && element.Category != null &&
-                Id(element.Category.Id) == (long)BuiltInCategory.OST_PipeFitting &&
-                family.Host == null)
-                return;
+            if (family != null && element.Category != null)
+            {
+                long categoryId = Id(element.Category.Id);
+                if (categoryId == (long)BuiltInCategory.OST_PipeFitting && family.Host == null)
+                    return;
+
+                if (categoryId == (long)BuiltInCategory.OST_PipeAccessory)
+                {
+                    if (family.Host == null)
+                        return;
+
+                    if (family.Host is Level)
+                    {
+                        FamilyPlacementType placement = family.Symbol?.Family?.FamilyPlacementType ?? FamilyPlacementType.Invalid;
+                        if (placement == FamilyPlacementType.WorkPlaneBased || placement == FamilyPlacementType.OneLevelBased)
+                            return;
+                    }
+
+                    Element host = GetHostedProductionOwner(family);
+                    if (host != null)
+                    {
+                        if (assemblyMemberIds != null && !assemblyMemberIds.Contains(Id(host.Id)))
+                        {
+                            throw new InvalidOperationException(
+                                "Hosted Pipe Accessory " + Id(element.Id) + " host " + Id(host.Id) +
+                                " does not belong to the same assembly.");
+                        }
+                        if (sourceAssembly != null && Id(host.AssemblyInstanceId) != Id(sourceAssembly.Id))
+                        {
+                            throw new InvalidOperationException(
+                                "Hosted Pipe Accessory " + Id(element.Id) + " host " + Id(host.Id) +
+                                " has mismatched assembly ownership.");
+                        }
+                        return;
+                    }
+                }
+
+                if (categoryId == (long)BuiltInCategory.OST_MechanicalEquipment)
+                {
+                    if (family.Symbol?.Family == null || family.Symbol.Family.IsInPlace ||
+                        family.SuperComponent != null || family.Pinned || !(family.Location is LocationPoint))
+                    {
+                        throw new InvalidOperationException(
+                            "Mechanical Equipment " + Id(element.Id) + " must be loadable, unpinned, non-nested with LocationPoint.");
+                    }
+                    EnsureMechanicalEquipmentConnectorsSupported(family);
+                    return;
+                }
+            }
 
             throw new InvalidOperationException(
                 "Production member " + Id(element.Id) + " (" + CategoryName(element) +
                 ", " + element.GetType().Name +
-                ") is outside the safely supported destination-level categories for this test.");
+                ") is outside the safely supported destination-level categories.");
         }
 
-#if REVIT2025
+        private static void EnsureMechanicalEquipmentConnectorsSupported(FamilyInstance equipment)
+        {
+            ConnectorManager cm = equipment.MEPModel?.ConnectorManager;
+            if (cm == null)
+                return;
+
+            foreach (Connector conn in cm.Connectors)
+            {
+                if (conn.Domain != Domain.DomainPiping &&
+                    (conn.ConnectorType == ConnectorType.End ||
+                     conn.ConnectorType == ConnectorType.Curve ||
+                     conn.ConnectorType == ConnectorType.Physical) &&
+                    conn.IsConnected)
+                {
+                    throw new InvalidOperationException(
+                        "Mechanical Equipment " + Id(equipment.Id) +
+                        " has a connected non-piping physical connector; unsupported network.");
+                }
+            }
+        }
+
+        public static Element GetHostedProductionOwner(Element element)
+        {
+            var family = element as FamilyInstance;
+            if (family == null || family.Host == null)
+                return null;
+            if (!(IsPipeAccessory(family) || IsMechanicalEquipment(family)))
+                return null;
+
+            Element host = family.Host;
+            if (host is Level)
+                return null;
+
+            FamilyPlacementType placement = family.Symbol?.Family?.FamilyPlacementType ?? FamilyPlacementType.Invalid;
+            if (placement != FamilyPlacementType.WorkPlaneBased)
+                return null;
+
+            bool supportedHost = host is Pipe || IsPipeFitting(host) || IsFrameCandidate(host) ||
+                IsPipeAccessory(host) || IsMechanicalEquipment(host);
+            if (!supportedHost)
+                return null;
+            if (host.Pinned)
+                return null;
+            if (host is FamilyInstance hostFamily &&
+                (hostFamily.Symbol?.Family?.IsInPlace == true ||
+                 hostFamily.Host != null ||
+                 hostFamily.SuperComponent != null))
+            {
+                return null;
+            }
+            return host;
+        }
+
+        public static Level GetLevelHost(Element element)
+        {
+            var family = element as FamilyInstance;
+            if (family == null || !(IsPipeAccessory(family) || IsMechanicalEquipment(family)))
+                return null;
+            return family.Host as Level;
+        }
+
+        private static bool CanReassociateByLevel(Element element)
+        {
+            var family = element as FamilyInstance;
+            if (family == null || family.Host != null ||
+                !(IsPipeAccessory(family) || IsMechanicalEquipment(family)))
+                return false;
+
+            if (family.Symbol?.Family?.FamilyPlacementType != FamilyPlacementType.OneLevelBased)
+                return false;
+
+            Parameter level = FindFrameLevelParameter(family);
+            Parameter offset = FindOffsetParameter(family);
+            return level != null && !level.IsReadOnly && offset != null && !offset.IsReadOnly;
+        }
+
+        private static bool IsPipeAccessory(Element element)
+        {
+            return element is FamilyInstance && element.Category != null &&
+                Id(element.Category.Id) == (long)BuiltInCategory.OST_PipeAccessory;
+        }
+
+        public static bool IsMechanicalEquipment(Element element)
+        {
+            return element is FamilyInstance && element.Category != null &&
+                Id(element.Category.Id) == (long)BuiltInCategory.OST_MechanicalEquipment;
+        }
+
         // The Dynamo script checks this capability before attempting a frame copy.
         public static bool SupportsLevelBasedFrames()
         {
@@ -592,16 +819,16 @@ namespace ParallelSystemsPlugin.AssemblyDuplication
         private static void EnsureFrameSupported(FamilyInstance frame)
         {
             if (frame == null || frame.Symbol == null || frame.Symbol.Family == null)
-                throw new InvalidOperationException("Frame family information is unavailable.");
+                throw new InvalidOperationException("Family information is unavailable.");
             Family family = frame.Symbol.Family;
-            string context = "Specialty Equipment frame " + Id(frame.Id) + " ('" + family.Name +
+            string context = CategoryName(frame) + " " + Id(frame.Id) + " ('" + family.Name +
                 "', placement " + family.FamilyPlacementType + "): ";
             if (family.IsInPlace || family.FamilyPlacementType != FamilyPlacementType.OneLevelBased)
-                throw new InvalidOperationException(context + "only loadable, one-level-based frames are supported.");
+                throw new InvalidOperationException(context + "only loadable, one-level-based members are supported.");
             if (frame.Host != null || frame.SuperComponent != null)
-                throw new InvalidOperationException(context + "hosted or nested frames need separate host handling.");
+                throw new InvalidOperationException(context + "hosted or nested members need separate host handling.");
             if (frame.Pinned)
-                throw new InvalidOperationException(context + "pinned frames are not automatically unpinned.");
+                throw new InvalidOperationException(context + "pinned members are not automatically unpinned.");
             if (!(frame.Location is LocationPoint))
                 throw new InvalidOperationException(context + "a reliable point location is required.");
             Parameter level = FindFrameLevelParameter(frame);
@@ -612,7 +839,17 @@ namespace ParallelSystemsPlugin.AssemblyDuplication
                 throw new InvalidOperationException(context + "no writable elevation/offset parameter is available.");
         }
 
-        private static void MoveLevelBasedFrame(
+        private static double MappedDestinationOffset(
+            AssemblyDestinationLevelPlan plan,
+            long sourceId,
+            double sourceOffset)
+        {
+            if (plan.SourceMemberLevels.TryGetValue(sourceId, out Level memberLevel) && memberLevel != null)
+                return sourceOffset + (memberLevel.ProjectElevation - plan.SourceLevel.ProjectElevation);
+            return sourceOffset;
+        }
+
+        private static void MoveLevelBasedMember(
             Document document,
             FamilyInstance source,
             FamilyInstance target,
@@ -626,57 +863,57 @@ namespace ParallelSystemsPlugin.AssemblyDuplication
             XYZ sourcePoint = ((LocationPoint)source.Location).Point;
             XYZ expectedPoint = sourcePoint + new XYZ(0, 0, plan.DeltaZ);
             double sourceOffset = FindOffsetParameter(source).AsDouble();
-            if (Id(FindFrameLevelParameter(source).AsElementId()) != Id(plan.SourceLevel.Id) ||
-                Math.Abs(sourcePoint.Z - plan.SourceLevel.ProjectElevation - sourceOffset) > Tolerance)
-                throw new InvalidOperationException("Frame " + Id(source.Id) +
+            double expectedDestinationOffset = MappedDestinationOffset(plan, Id(source.Id), sourceOffset);
+
+            Level memberSourceLevel = plan.SourceMemberLevels.TryGetValue(Id(source.Id), out Level resolved) && resolved != null
+                ? resolved
+                : plan.SourceLevel;
+            if (Id(FindFrameLevelParameter(source).AsElementId()) != Id(memberSourceLevel.Id) ||
+                Math.Abs(sourcePoint.Z - memberSourceLevel.ProjectElevation - sourceOffset) > Tolerance)
+            {
+                throw new InvalidOperationException("Member " + Id(source.Id) +
                     " has inconsistent source level, world elevation, or offset; it was not moved.");
+            }
             if (!sourceBefore.Matches(targetBefore) || source.Mirrored != target.Mirrored)
-                throw new InvalidOperationException("Frame " + Id(source.Id) + " -> " + Id(target.Id) +
+                throw new InvalidOperationException("Member " + Id(source.Id) + " -> " + Id(target.Id) +
                     " differs before destination movement.");
 
-            observations.Add("FRAME DESTINATION | " + Id(source.Id) + " -> " + Id(target.Id) +
+            observations.Add("LEVEL-BASED DESTINATION | " + Id(source.Id) + " -> " + Id(target.Id) +
                 " | family '" + source.Symbol.Family.Name + "' | placement " +
-                source.Symbol.Family.FamilyPlacementType + " | unhosted, top-level" +
-                " | source level '" + plan.SourceLevel.Name + "' | destination '" +
-                plan.DestinationLevel.Name + "' | preserved offset " + Format(sourceOffset) +
-                " | deltaZ " + Format(plan.DeltaZ));
-            observations.Add("FRAME WORLD BEFORE | " + targetBefore.Describe());
+                source.Symbol.Family.FamilyPlacementType + " | source level '" + memberSourceLevel.Name +
+                "' | destination '" + plan.DestinationLevel.Name + "' | mapped offset " +
+                Format(expectedDestinationOffset) + " | deltaZ " + Format(plan.DeltaZ));
 
             if (!FindFrameLevelParameter(target).Set(plan.DestinationLevel.Id))
-                throw new InvalidOperationException("Frame " + Id(target.Id) + " rejected its destination level.");
+                throw new InvalidOperationException("Member " + Id(target.Id) + " rejected its destination level.");
             document.Regenerate();
-            if (!FindOffsetParameter(target).Set(sourceOffset))
-                throw new InvalidOperationException("Frame " + Id(target.Id) + " rejected its preserved offset.");
+            if (!FindOffsetParameter(target).Set(expectedDestinationOffset))
+                throw new InvalidOperationException("Member " + Id(target.Id) + " rejected its mapped offset.");
             document.Regenerate();
 
             XYZ actualPoint = ((LocationPoint)target.Location).Point;
             if (Math.Abs(actualPoint.X - expectedPoint.X) > Tolerance ||
                 Math.Abs(actualPoint.Y - expectedPoint.Y) > Tolerance)
-                throw new InvalidOperationException("Frame " + Id(target.Id) +
+                throw new InvalidOperationException("Member " + Id(target.Id) +
                     " changed X/Y during level reassociation; no automatic XY correction was applied.");
             double remainingZ = expectedPoint.Z - actualPoint.Z;
-            observations.Add("FRAME REMAINING PHYSICAL Z MOVE | " + Format(remainingZ));
+            observations.Add("LEVEL-BASED REMAINING Z MOVE | " + Format(remainingZ));
             if (Math.Abs(remainingZ) > Tolerance)
             {
-                // Some families reassociate without moving their location. Only
-                // the still-required Z delta is applied, never the full delta twice.
                 ElementTransformUtils.MoveElement(document, target.Id, new XYZ(0, 0, remainingZ));
                 document.Regenerate();
             }
 
             WorldEvidence targetAfter = WorldEvidence.Capture(target);
-            observations.Add("FRAME WORLD AFTER | " + targetAfter.Describe());
             if (!sourceBefore.Translated(new XYZ(0, 0, plan.DeltaZ)).Matches(targetAfter) ||
                 source.Mirrored != target.Mirrored ||
                 Id(FindFrameLevelParameter(target).AsElementId()) != Id(plan.DestinationLevel.Id) ||
-                Math.Abs(FindOffsetParameter(target).AsDouble() - sourceOffset) > Tolerance)
-                throw new InvalidOperationException("Frame " + Id(source.Id) + " -> " + Id(target.Id) +
-                    " failed exact world geometry/orientation, destination level, or preserved offset validation.");
+                Math.Abs(FindOffsetParameter(target).AsDouble() - expectedDestinationOffset) > Tolerance)
+                throw new InvalidOperationException("Member " + Id(source.Id) + " -> " + Id(target.Id) +
+                    " failed exact world geometry/orientation, destination level, or mapped offset validation.");
             if (!sourceBefore.Matches(WorldEvidence.Capture(source)))
-                throw new InvalidOperationException("The source frame changed during destination movement.");
-            observations.Add("FRAME DESTINATION VALIDATION | PASS | source unchanged | target moved exactly once");
+                throw new InvalidOperationException("The source member changed during destination movement.");
         }
-#endif
 
         private static Level ResolveReferenceLevel(
             Document document,
@@ -741,13 +978,11 @@ namespace ParallelSystemsPlugin.AssemblyDuplication
             if (element == null || element is PipeInsulation)
                 return null;
 
-#if REVIT2025
             if (IsFrameCandidate(element))
             {
                 Parameter parameter = FindFrameLevelParameter(element as FamilyInstance);
                 return parameter == null ? null : document.GetElement(parameter.AsElementId()) as Level;
             }
-#endif
 
             var curve = element as MEPCurve;
             if (curve != null)
@@ -790,10 +1025,10 @@ namespace ParallelSystemsPlugin.AssemblyDuplication
                     return true;
             }
 
-            if (IsPipeFitting(element))
+            if (IsPipeFitting(element) || IsPipeAccessory(element))
             {
                 observations.Add(
-                    "Pipe fitting " + Id(element.Id) +
+                    CategoryName(element) + " " + Id(element.Id) +
                     " exposes no writable supported reference-level parameter; " +
                     "it will retain its copied connector topology and use the common network translation.");
                 return false;
@@ -1109,15 +1344,18 @@ namespace ParallelSystemsPlugin.AssemblyDuplication
             }
 
             double? sourceOffset = ReadOffset(source);
+            double? expectedOffset = sourceOffset.HasValue
+                ? MappedDestinationOffset(plan, sourceId, sourceOffset.Value)
+                : (double?)null;
             double? targetOffset = ReadOffset(target);
-            bool passed = !sourceOffset.HasValue ||
-                (targetOffset.HasValue && Math.Abs(sourceOffset.Value - targetOffset.Value) <= Tolerance);
+            bool passed = !expectedOffset.HasValue ||
+                (targetOffset.HasValue && Math.Abs(expectedOffset.Value - targetOffset.Value) <= Tolerance);
             plan.Validation.Check(
                 passed,
                 sourceId,
                 targetId,
                 "writable/reliable exposed offset",
-                "source " + (sourceOffset.HasValue ? Format(sourceOffset.Value) : "<unavailable>") +
+                "expected " + (expectedOffset.HasValue ? Format(expectedOffset.Value) : "<unavailable>") +
                 ", target " + (targetOffset.HasValue ? Format(targetOffset.Value) : "<unavailable>") +
                 ", target parameter read-only " +
                 (targetParameter == null ? "<typed API or unavailable>" : targetParameter.IsReadOnly.ToString()),

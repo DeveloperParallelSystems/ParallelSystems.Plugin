@@ -74,10 +74,15 @@
     <Message Importance="High"
              Text="[PostBuild $(RevitVersion)] PDF report dependencies: @(_PdfMigraDocFiles->'%(Filename)%(Extension)', ', ')" />
 
+    <ItemGroup>
+      <_StaleDeployedFiles Include="$(_RevitPluginDirectory)\**\*.*"
+                           Exclude="$(_RevitPluginDirectory)\Config\**\*.*;$(_RevitPluginDirectory)\Logs\**\*.*" />
+    </ItemGroup>
+
     <MakeDir Directories="$(_RevitAddinRoot)" />
-    <RemoveDir Directories="$(_RevitPluginDirectory)"
-               Condition="Exists('$(_RevitPluginDirectory)')" />
     <MakeDir Directories="$(_RevitPluginDirectory)" />
+    <Delete Files="@(_StaleDeployedFiles)"
+            ContinueOnError="true" />
 
     <Copy SourceFiles="@(_DeploymentFiles)"
           DestinationFiles="@(_DeploymentFiles->'$(_RevitPluginDirectory)\%(RecursiveDir)%(Filename)%(Extension)')"

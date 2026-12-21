@@ -32,7 +32,8 @@ namespace ParallelSystemsPlugin.AssemblyDuplication
                         request.TargetName,
                         request.StagePrefix,
                         working,
-                        request.DestinationPlan);
+                        request.DestinationPlan,
+                        request.GroupMarkerContext);
 
                 stage = "Regenerate destination-level target";
                 RunTransaction(

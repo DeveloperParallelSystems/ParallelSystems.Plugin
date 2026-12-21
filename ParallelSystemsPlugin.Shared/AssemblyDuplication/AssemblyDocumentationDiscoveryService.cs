@@ -748,20 +748,32 @@ namespace ParallelSystemsPlugin.AssemblyDuplication
                 }
             }
 
-            if (exact is PlanarFace planar)
+            GeometryObject direct = TryGet<GeometryObject>(
+                () => referenced.GetGeometryObjectFromReference(sourceReference), null);
+
+            PlanarFace planar = (exact ?? direct) as PlanarFace;
+            if (planar != null)
             {
+                Transform instanceTransform = exact == null && referenced is FamilyInstance familyInstance
+                    ? familyInstance.GetTransform()
+                    : null;
+                XYZ worldOrigin = instanceTransform != null
+                    ? instanceTransform.OfPoint(planar.Origin)
+                    : planar.Origin;
+                XYZ worldNormal = instanceTransform != null
+                    ? instanceTransform.OfVector(planar.FaceNormal).Normalize()
+                    : planar.FaceNormal;
                 return new AssemblyDocumentationReferenceSemantic(
                     AssemblyDocumentationReferenceSemanticKind.PlanarFace,
-                    CaptureWorldPoint(planar.Origin),
-                    CaptureWorldPoint(planar.FaceNormal),
+                    CaptureWorldPoint(worldOrigin),
+                    CaptureWorldPoint(worldNormal),
                     planar.Area,
                     string.Empty,
                     string.Empty,
-                    CapturePlanarTopology(planar));
+                    CapturePlanarTopology(planar),
+                    CaptureStableSemanticPath(referenced, expectedStable));
             }
 
-            GeometryObject direct = TryGet<GeometryObject>(
-                () => referenced.GetGeometryObjectFromReference(sourceReference), null);
             if (sourceReference.ElementReferenceType == ElementReferenceType.REFERENCE_TYPE_NONE &&
                 direct is Point point)
             {

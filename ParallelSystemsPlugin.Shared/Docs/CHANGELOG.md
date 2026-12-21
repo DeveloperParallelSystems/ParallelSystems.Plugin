@@ -1,5 +1,12 @@
 ﻿# Changelog
 
+## 1.19.3 - Duplicate Assemblies Overhaul & Deploy Config Preservation (Internal / Unreleased, 2026-12-20)
+
+- **Duplicate Assemblies UI & Summary:** Rebuilt `DuplicateAssembliesDialog` and added `DuplicateAssembliesSummaryDialog` with active-view assembly group discovery, find/replace naming rules (`AssemblyNameReplacementRule`), destination level selection, optional `Revision` assignment (including `"NO REVISION"` and Per-Sheet numbering fallback), live target preview, progress/cancellation reporting, and downloadable ZIP batch logs (`ExportLogsArchive`).
+- **Duplicate Assemblies Geometry & Placement Engine:** Overhauled `AssemblyGroupPlanningService`, `AssemblyBatchDuplicationService`, `AssemblyDestinationLevelService`, and `AssemblyDuplicationEngine` to execute per-instance isolated transactions, reuse assembly group markers (`PreexistingAssemblyTypeIds`), support `PipeAccessory` and `MechanicalEquipment` elements as well as mixed-source-level datums, fall back through 3-stage rollback-isolated `SubTransaction` copy strategies, and detect/correct MEP placement drift within tolerance.
+- **Duplicate Assemblies Sheets, Views & Annotations:** Updated `AssemblyDocumentationDiscoveryService`, `AssemblyDocumentationValidationService`, and `AssemblyDocumentationDuplicationService` to omit BOM detail groups and lower-right QR `ImageInstance` elements on duplicated sheets, apply optional sheet revisions, copy view names and relative 2D crop/clipping planes (`ApplyRelative2DClippingPlanes`), relocate and sync `OST_Viewers` section markers (`SyncSectionMarkersAndVisibility`), resolve `:0:INSTANCE:` `PlanarFace` and `LinearCurve` references for accurate plan/elevation dimensions, and record recoverable annotation repairs with `SilentFailuresPreprocessor`.
+- **Deploy Config & Log Preservation:** Updated `DeployParallelSystemsPluginToRevit` in `Build/RevitAdapter.Common.targets` to preserve existing `Config\` and `Logs\` directories during local build deployment.
+
 ## 1.19.2 - Pipe Weight Parameters, End Prep Blank Handling & Dialog Branding (Internal / Unreleased, 2026-12-17)
 
 - **Elevation Check Default Tolerance:** Updated the default `AcceptedTolerance` in `PipeSlopeConfig`, `Config.GetDefaultConfig()`, and `PipeSlopeCheckCommand` from `0` to `0.01` degrees (also applies when using **Reset to Defaults**).

@@ -16,7 +16,12 @@ namespace ParallelSystemsPlugin.AssemblyDuplication
             string destinationLevelName,
             double destinationLevelElevation,
             IEnumerable<AssemblyBatchPlanItem> items,
-            IEnumerable<string> skippedConflictingNames)
+            IEnumerable<string> skippedConflictingNames,
+            long? sourceBaseLevelId = null,
+            long? revisionId = null,
+            string findText = null,
+            string replaceWith = null,
+            IEnumerable<AssemblyGroupPlanItem> groups = null)
         {
             StartingNumber = startingNumber;
             DestinationLevelId = destinationLevelId;
@@ -24,6 +29,11 @@ namespace ParallelSystemsPlugin.AssemblyDuplication
             DestinationLevelElevation = destinationLevelElevation;
             Items = ReadOnly(items);
             SkippedConflictingNames = ReadOnly(skippedConflictingNames);
+            SourceBaseLevelId = sourceBaseLevelId;
+            RevisionId = revisionId;
+            FindText = findText ?? string.Empty;
+            ReplaceWith = replaceWith ?? string.Empty;
+            Groups = ReadOnly(groups);
         }
 
         public long StartingNumber { get; }
@@ -32,6 +42,11 @@ namespace ParallelSystemsPlugin.AssemblyDuplication
         public double DestinationLevelElevation { get; }
         public IReadOnlyList<AssemblyBatchPlanItem> Items { get; }
         public IReadOnlyList<string> SkippedConflictingNames { get; }
+        public long? SourceBaseLevelId { get; }
+        public long? RevisionId { get; }
+        public string FindText { get; }
+        public string ReplaceWith { get; }
+        public IReadOnlyList<AssemblyGroupPlanItem> Groups { get; }
 
         private static IReadOnlyList<T> ReadOnly<T>(IEnumerable<T> values) =>
             new ReadOnlyCollection<T>((values ?? Enumerable.Empty<T>()).ToList());
@@ -51,7 +66,10 @@ namespace ParallelSystemsPlugin.AssemblyDuplication
             IEnumerable<string> skippedConflictingNames,
             IEnumerable<long> sourceProductionMemberIds,
             AssemblyDestinationPlanSnapshot destination,
-            AssemblyDocumentationPlan documentation)
+            AssemblyDocumentationPlan documentation,
+            long sourceTypeId = -1,
+            bool isGroupDocumentationOwner = true,
+            long? groupSourceSheetOwnerId = null)
         {
             Order = order;
             SourceAssemblyId = sourceAssemblyId;
@@ -66,6 +84,9 @@ namespace ParallelSystemsPlugin.AssemblyDuplication
                 AssemblyMemberSetComparer.Canonicalize(sourceProductionMemberIds).ToList());
             Destination = destination;
             Documentation = documentation;
+            SourceTypeId = sourceTypeId;
+            IsGroupDocumentationOwner = isGroupDocumentationOwner;
+            GroupSourceSheetOwnerId = groupSourceSheetOwnerId ?? sourceAssemblyId;
         }
 
         public int Order { get; }
@@ -80,6 +101,9 @@ namespace ParallelSystemsPlugin.AssemblyDuplication
         public IReadOnlyList<long> SourceProductionMemberIds { get; }
         public AssemblyDestinationPlanSnapshot Destination { get; }
         public AssemblyDocumentationPlan Documentation { get; }
+        public long SourceTypeId { get; }
+        public bool IsGroupDocumentationOwner { get; }
+        public long GroupSourceSheetOwnerId { get; }
     }
 
     // Created by Jhay: scalar destination evidence retained by the confirmed plan.
@@ -283,7 +307,8 @@ namespace ParallelSystemsPlugin.AssemblyDuplication
             string targetName,
             AssemblyDestinationLevelPlan destinationPlan,
             FamilySymbol identityMarkerBaseSymbol,
-            string stagePrefix)
+            string stagePrefix,
+            AssemblyGroupMarkerContext groupMarkerContext = null)
         {
             Document = document;
             Source = source;
@@ -292,6 +317,7 @@ namespace ParallelSystemsPlugin.AssemblyDuplication
             DestinationPlan = destinationPlan;
             IdentityMarkerBaseSymbol = identityMarkerBaseSymbol;
             StagePrefix = stagePrefix;
+            GroupMarkerContext = groupMarkerContext;
         }
 
         public Document Document { get; }
@@ -301,6 +327,7 @@ namespace ParallelSystemsPlugin.AssemblyDuplication
         public AssemblyDestinationLevelPlan DestinationPlan { get; }
         public FamilySymbol IdentityMarkerBaseSymbol { get; }
         public string StagePrefix { get; }
+        public AssemblyGroupMarkerContext GroupMarkerContext { get; }
     }
 
     // Created by Jhay: engine evidence shared by diagnostics and production reporting.
@@ -358,6 +385,10 @@ namespace ParallelSystemsPlugin.AssemblyDuplication
     internal enum AssemblyBatchStatus
     {
         Succeeded,
+        CompletedWithWarnings,
+        PartialCopy,
+        NoAssembliesCopied,
+        Cancelled,
         PreflightRejected,
         StalePlan,
         RolledBack
@@ -367,9 +398,114 @@ namespace ParallelSystemsPlugin.AssemblyDuplication
     {
         Planned,
         Succeeded,
+        CompletedWithWarnings,
+        SkippedExisting,
+        SkippedPreparation,
+        SkippedPhysical,
         Failed,
         RolledBack,
         NotStarted
+    }
+
+    internal enum AssemblyTargetOccupancyKind
+    {
+        Available,
+        SkippedExisting,
+        Conflict
+    }
+
+    internal enum AssemblyGroupRunCategory
+    {
+        Success,
+        Warning,
+        Error,
+        Skipped
+    }
+
+    internal sealed class AssemblyRevisionOption
+    {
+        public long? RevisionId { get; set; }
+        public string Label { get; set; }
+        public int SequenceNumber { get; set; }
+        public string RevisionNumber { get; set; }
+        public string Description { get; set; }
+        public string RevisionDate { get; set; }
+    }
+
+    internal sealed class AssemblyTypeGroupCandidate
+    {
+        public long SourceTypeId { get; set; }
+        public string SourceName { get; set; }
+        public IReadOnlyList<long> InstanceIds { get; set; }
+        public int Quantity => InstanceIds?.Count ?? 0;
+        public long? DocumentationOwnerId { get; set; }
+        public long? SourceSheetId { get; set; }
+        public string SourceLevelLabel { get; set; }
+        public string BlockedReason { get; set; }
+        public bool IsBlocked => !string.IsNullOrWhiteSpace(BlockedReason);
+    }
+
+    internal sealed class AssemblyGroupPlanItem
+    {
+        public long SourceTypeId { get; set; }
+        public string SourceName { get; set; }
+        public long AssignedNumber { get; set; }
+        public string TargetName { get; set; }
+        public IReadOnlyList<long> InstanceIds { get; set; }
+        public long? DocumentationOwnerId { get; set; }
+        public long? SourceSheetId { get; set; }
+        public AssemblyTargetOccupancyKind Occupancy { get; set; }
+        public string OccupancyReason { get; set; }
+    }
+
+    internal sealed class AssemblyGroupPreviewRow
+    {
+        public long SourceTypeId { get; set; }
+        public bool IsSelected { get; set; }
+        public bool IsBlocked { get; set; }
+        public string BlockedReason { get; set; }
+        public string SourceName { get; set; }
+        public int Quantity { get; set; }
+        public string ProposedTargetDisplay { get; set; }
+        public string TargetName { get; set; }
+        public long? AssignedNumber { get; set; }
+        public AssemblyTargetOccupancyKind Occupancy { get; set; }
+        public string SourceLevel { get; set; }
+    }
+
+    internal sealed class AssemblyGroupMarkerContext
+    {
+        public long SourceTypeId { get; set; }
+        public string TargetName { get; set; }
+        public long? TargetTypeId { get; set; }
+        public long? AnchorMarkerId { get; set; }
+        public long? MarkerSymbolId { get; set; }
+        public ISet<long> PreexistingAssemblyTypeIds { get; set; }
+    }
+
+    internal sealed class AssemblyDocumentationRepairItem
+    {
+        public string Kind { get; set; }
+        public string ViewName { get; set; }
+        public string SourceElementId { get; set; }
+        public string Action { get; set; }
+    }
+
+    internal sealed class AssemblyBatchGroupResult
+    {
+        public long SourceTypeId { get; set; }
+        public string SourceName { get; set; }
+        public string TargetName { get; set; }
+        public long AssignedNumber { get; set; }
+        public AssemblyGroupRunCategory Category { get; set; }
+        public int ExpectedPhysicalQuantity { get; set; }
+        public int CommittedPhysicalQuantity { get; set; }
+        public long? TargetTypeId { get; set; }
+        public long? TargetSheetId { get; set; }
+        public string DocumentationOutcome { get; set; }
+        public IList<AssemblyDocumentationRepairItem> Repairs { get; } =
+            new List<AssemblyDocumentationRepairItem>();
+        public IList<string> Reasons { get; } = new List<string>();
     }
 
     internal sealed class AssemblyBatchItemResult
@@ -399,5 +535,9 @@ namespace ParallelSystemsPlugin.AssemblyDuplication
         public string FailedStage { get; set; }
         public string FailureMessage { get; set; }
         public string ReportPath { get; set; }
+        public string LogDirectory { get; set; }
+        public TimeSpan Elapsed { get; set; }
+        public IList<AssemblyBatchGroupResult> GroupResults { get; } =
+            new List<AssemblyBatchGroupResult>();
     }
 }

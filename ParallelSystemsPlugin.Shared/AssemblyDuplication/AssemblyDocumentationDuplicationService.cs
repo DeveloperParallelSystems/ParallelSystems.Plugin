@@ -4,6 +4,7 @@ using ParallelSystemsPlugin.Compatibility;
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Text.RegularExpressions;
 
 namespace ParallelSystemsPlugin.AssemblyDuplication
 {
@@ -18,7 +19,9 @@ namespace ParallelSystemsPlugin.AssemblyDuplication
             AssemblyInstance source,
             AssemblyInstance target,
             AssemblyDocumentationPlan plan,
-            IReadOnlyDictionary<long, long> sourceToTargetMemberIds)
+            IReadOnlyDictionary<long, long> sourceToTargetMemberIds,
+            long? selectedRevisionId = null,
+            bool allowRecoverableRepairs = false)
         {
             if (document == null) throw new ArgumentNullException(nameof(document));
             if (source == null) throw new ArgumentNullException(nameof(source));
@@ -30,6 +33,7 @@ namespace ParallelSystemsPlugin.AssemblyDuplication
             var evidence = new AssemblyDocumentationEvidence();
             var targetViewIds = new Dictionary<long, long>();
             var targetViewportIds = new Dictionary<long, long>();
+            var omittedSheetRootIds = new HashSet<long>();
             IReadOnlyDictionary<long, long> documentationElementMap =
                 sourceToTargetMemberIds;
             long? targetSheetId = null;
@@ -58,7 +62,8 @@ namespace ParallelSystemsPlugin.AssemblyDuplication
                     target,
                     plan,
                     sourceToTargetMemberIds,
-                    evidence);
+                    evidence,
+                    allowRecoverableRepairs);
 
                 stage = "create target assembly views";
                 RunTransaction(document, "Duplicate Assembly Documentation Views", () =>
@@ -76,6 +81,13 @@ namespace ParallelSystemsPlugin.AssemblyDuplication
                             " | " + viewPlan.Kind +
                             (viewPlan.Orientation.HasValue ? " | " + viewPlan.Orientation.Value : string.Empty));
                     }
+                    SyncSectionMarkersAndVisibility(
+                        document,
+                        source,
+                        target,
+                        plan,
+                        targetViewIds,
+                        evidence);
                     document.Regenerate();
                 });
 
@@ -92,15 +104,18 @@ namespace ParallelSystemsPlugin.AssemblyDuplication
                         plan,
                         targetViewIds,
                         documentationElementMap,
-                        evidence);
+                        evidence,
+                        allowRecoverableRepairs);
                     document.Regenerate();
-                });
+                }, suppressInteractiveFailures: allowRecoverableRepairs);
 
                 if (plan.Sheet != null)
                 {
                     stage = "create target assembly sheet and layout";
                     RunTransaction(document, "Duplicate Assembly Documentation Sheet", () =>
                     {
+                        ViewSheet sourceSheet = document.GetElement(
+                            RevitApiCompatibility.CreateElementId(plan.Sheet.SourceSheetId)) as ViewSheet;
                         ElementId titleBlockTypeId = RevitApiCompatibility.CreateElementId(
                             plan.Sheet.TitleBlockTypeId);
                         ViewSheet targetSheet = AssemblyViewUtils.CreateSheet(
@@ -112,6 +127,8 @@ namespace ParallelSystemsPlugin.AssemblyDuplication
                             targetSheet.SheetNumber = plan.Sheet.TargetSheetNumber;
                         if (!string.IsNullOrWhiteSpace(plan.Sheet.TargetSheetName))
                             targetSheet.Name = plan.Sheet.TargetSheetName;
+                        if (allowRecoverableRepairs || selectedRevisionId.HasValue)
+                            ApplySelectedRevision(document, sourceSheet, targetSheet, selectedRevisionId, evidence);
                         document.Regenerate();
 
                         foreach (AssemblyDocumentationViewportPlan viewportPlan in plan.Sheet.Viewports)
@@ -122,9 +139,19 @@ namespace ParallelSystemsPlugin.AssemblyDuplication
                                     RequireMapped(targetViewIds, viewportPlan.SourceViewId));
                             if (!Viewport.CanAddViewToSheet(document, targetSheet.Id, contentId))
                             {
-                                throw new InvalidOperationException(
-                                    "View " + viewportPlan.SourceViewId + " cannot be placed on target sheet '" +
-                                    targetSheet.SheetNumber + "'.");
+                                string msg = "View " + viewportPlan.SourceViewId + " cannot be placed on target sheet '" +
+                                    targetSheet.SheetNumber + "'.";
+                                if (!allowRecoverableRepairs)
+                                    throw new InvalidOperationException(msg);
+
+                                evidence.Repairs.Add(new AssemblyDocumentationRepairItem
+                                {
+                                    Kind = "Sheet viewport placement",
+                                    ViewName = plan.Sheet.TargetSheetNumber,
+                                    SourceElementId = viewportPlan.SourceViewportId.ToString(),
+                                    Action = msg + " Manually place the missing view onto sheet '" + targetSheet.SheetNumber + "'."
+                                });
+                                continue;
                             }
                             Viewport viewport = Viewport.Create(
                                 document,
@@ -158,37 +185,63 @@ namespace ParallelSystemsPlugin.AssemblyDuplication
                                 " | point " + schedulePlan.Point.Signature);
                         }
 
+                        if (allowRecoverableRepairs && sourceSheet != null)
+                        {
+                            CollectSheetOmissionIds(document, sourceSheet, plan, omittedSheetRootIds, evidence);
+                        }
+
                         // Changed by Jhay: copy only positively classified, top-level
-                        // sheet annotations. Group members travel with their group root.
+                        // sheet annotations (omitting BOM detail groups and QR images).
                         List<ElementId> annotationRoots = plan.CategoryEItems
                             .Where(item => item.Disposition ==
-                                AssemblyDocumentationSheetOwnedItemDisposition.CopyRoot)
+                                AssemblyDocumentationSheetOwnedItemDisposition.CopyRoot &&
+                                !omittedSheetRootIds.Contains(item.CopyRootId))
                             .Select(item => RevitApiCompatibility.CreateElementId(item.CopyRootId))
                             .Distinct()
                             .ToList();
                         if (annotationRoots.Count > 0)
                         {
-                            ViewSheet sourceSheet = document.GetElement(
-                                RevitApiCompatibility.CreateElementId(plan.Sheet.SourceSheetId)) as ViewSheet;
                             if (sourceSheet == null)
                             {
                                 throw new InvalidOperationException(
                                     "Source assembly sheet " + plan.Sheet.SourceSheetId + " is unavailable.");
                             }
-                            ICollection<ElementId> copiedAnnotationIds;
-                            using (var options = new CopyPasteOptions())
+                            using (var sub = new SubTransaction(document))
                             {
-                                copiedAnnotationIds = ElementTransformUtils.CopyElements(
-                                    sourceSheet,
-                                    annotationRoots,
-                                    targetSheet,
-                                    Transform.Identity,
-                                    options);
+                                sub.Start();
+                                try
+                                {
+                                    ICollection<ElementId> copiedAnnotationIds;
+                                    using (var options = new CopyPasteOptions())
+                                    {
+                                        copiedAnnotationIds = ElementTransformUtils.CopyElements(
+                                            sourceSheet,
+                                            annotationRoots,
+                                            targetSheet,
+                                            Transform.Identity,
+                                            options);
+                                    }
+                                    sub.Commit();
+                                    evidence.Observations.Add(
+                                        "Sheet annotations | requested roots " + annotationRoots.Count +
+                                        " | copied elements " + copiedAnnotationIds.Count +
+                                        " | target IDs [" + string.Join(",", copiedAnnotationIds.Select(Id)) + "]");
+                                }
+                                catch (Exception ex)
+                                {
+                                    if (sub.GetStatus() == TransactionStatus.Started)
+                                        sub.RollBack();
+                                    if (!allowRecoverableRepairs)
+                                        throw;
+                                    evidence.Repairs.Add(new AssemblyDocumentationRepairItem
+                                    {
+                                        Kind = "Sheet annotations",
+                                        ViewName = targetSheet.SheetNumber,
+                                        SourceElementId = plan.Sheet.SourceSheetId.ToString(),
+                                        Action = "Copy remaining sheet-level annotations manually from source sheet (" + ex.Message + ")."
+                                    });
+                                }
                             }
-                            evidence.Observations.Add(
-                                "Sheet annotations | requested roots " + annotationRoots.Count +
-                                " | copied elements " + copiedAnnotationIds.Count +
-                                " | target IDs [" + string.Join(",", copiedAnnotationIds.Select(Id)) + "]");
                         }
                         document.Regenerate();
                         targetSheetId = Id(targetSheet.Id);
@@ -207,6 +260,8 @@ namespace ParallelSystemsPlugin.AssemblyDuplication
                                     viewportPlan.SourceViewportId,
                                     out long targetViewportId))
                             {
+                                if (allowRecoverableRepairs)
+                                    continue;
                                 throw new InvalidOperationException(
                                     "No target viewport maps source viewport " +
                                     viewportPlan.SourceViewportId + ".");
@@ -236,15 +291,31 @@ namespace ParallelSystemsPlugin.AssemblyDuplication
                 }
 
                 stage = "validate target assembly documentation";
-                AssemblyDocumentationValidationService.Validate(
-                    document,
-                    source,
-                    target,
-                    plan,
-                    targetViewIds,
-                    targetSheetId,
-                    documentationElementMap,
-                    evidence);
+                try
+                {
+                    AssemblyDocumentationValidationService.Validate(
+                        document,
+                        source,
+                        target,
+                        plan,
+                        targetViewIds,
+                        targetSheetId,
+                        documentationElementMap,
+                        evidence,
+                        omittedSheetRootIds.Count > 0 ? omittedSheetRootIds : null);
+                }
+                catch (Exception validationEx)
+                {
+                    if (!allowRecoverableRepairs)
+                        throw;
+                    evidence.Repairs.Add(new AssemblyDocumentationRepairItem
+                    {
+                        Kind = "Documentation validation",
+                        ViewName = plan.Sheet?.TargetSheetNumber ?? target.AssemblyTypeName,
+                        SourceElementId = (plan.Sheet?.SourceSheetId ?? Id(source.Id)).ToString(),
+                        Action = "Review duplicated sheet/views manually before issuing drawings: " + validationEx.Message
+                    });
+                }
                 return new AssemblyDocumentationResult(targetViewIds, targetSheetId, evidence);
             }
             catch (Exception exception)
@@ -260,7 +331,8 @@ namespace ParallelSystemsPlugin.AssemblyDuplication
             AssemblyDocumentationPlan plan,
             IReadOnlyDictionary<long, long> targetViewIds,
             IReadOnlyDictionary<long, long> sourceToTargetMemberIds,
-            AssemblyDocumentationEvidence evidence)
+            AssemblyDocumentationEvidence evidence,
+            bool allowRecoverableRepairs = false)
         {
             foreach (AssemblyDocumentationViewPlan viewPlan in plan.Views.Where(view => !view.IsSchedule))
             {
@@ -276,6 +348,8 @@ namespace ParallelSystemsPlugin.AssemblyDuplication
                         viewPlan.SourceViewId + ".");
                 }
 
+                string viewLabel = string.IsNullOrWhiteSpace(viewPlan.TargetName) ? targetView.Name : viewPlan.TargetName;
+
                 List<ElementId> copyRoots = viewPlan.Annotations.Items
                     .Where(item => item.Kind ==
                         AssemblyDocumentationViewAnnotationKind.IndependentCopyRoot)
@@ -284,59 +358,135 @@ namespace ParallelSystemsPlugin.AssemblyDuplication
                     .ToList();
                 if (copyRoots.Count > 0)
                 {
-                    ICollection<ElementId> copied;
-                    using (var options = new CopyPasteOptions())
+                    using (var sub = new SubTransaction(document))
                     {
-                        copied = ElementTransformUtils.CopyElements(
-                            sourceView,
-                            copyRoots,
-                            targetView,
-                            Transform.Identity,
-                            options);
+                        sub.Start();
+                        try
+                        {
+                            ICollection<ElementId> copied;
+                            using (var options = new CopyPasteOptions())
+                            {
+                                copied = ElementTransformUtils.CopyElements(
+                                    sourceView,
+                                    copyRoots,
+                                    targetView,
+                                    Transform.Identity,
+                                    options);
+                            }
+                            sub.Commit();
+                            evidence.Observations.Add(
+                                "VIEW ANNOTATIONS | view " + viewPlan.SourceViewId + " -> " +
+                                Id(targetView.Id) + " | independent roots requested " + copyRoots.Count +
+                                " | returned " + copied.Count + " target ids [" +
+                                string.Join(",", copied.Select(Id)) + "]");
+                        }
+                        catch (Exception ex)
+                        {
+                            if (sub.GetStatus() == TransactionStatus.Started)
+                                sub.RollBack();
+                            if (!allowRecoverableRepairs)
+                                throw;
+                            evidence.Repairs.Add(new AssemblyDocumentationRepairItem
+                            {
+                                Kind = "Independent view annotations",
+                                ViewName = viewLabel,
+                                SourceElementId = viewPlan.SourceViewId.ToString(),
+                                Action = "Review and recreate missing view notes/detail annotations manually in view '" + viewLabel + "': " + ex.Message
+                            });
+                        }
                     }
-                    evidence.Observations.Add(
-                        "VIEW ANNOTATIONS | view " + viewPlan.SourceViewId + " -> " +
-                        Id(targetView.Id) + " | independent roots requested " + copyRoots.Count +
-                        " | returned " + copied.Count + " target ids [" +
-                        string.Join(",", copied.Select(Id)) + "]");
                 }
 
                 foreach (AssemblyDocumentationViewAnnotationItem item in viewPlan.Annotations.Items
                              .Where(annotation => annotation.Kind ==
                                  AssemblyDocumentationViewAnnotationKind.IndependentTag))
                 {
-                    CreateMappedTag(
-                        document,
-                        targetView,
-                        item,
-                        sourceToTargetMemberIds,
-                        evidence);
+                    using (var sub = new SubTransaction(document))
+                    {
+                        sub.Start();
+                        try
+                        {
+                            CreateMappedTag(
+                                document,
+                                targetView,
+                                item,
+                                sourceToTargetMemberIds,
+                                evidence);
+                            sub.Commit();
+                        }
+                        catch (Exception ex)
+                        {
+                            if (sub.GetStatus() == TransactionStatus.Started)
+                                sub.RollBack();
+                            if (!allowRecoverableRepairs)
+                                throw;
+                            evidence.Repairs.Add(new AssemblyDocumentationRepairItem
+                            {
+                                Kind = "Tag placement",
+                                ViewName = viewLabel,
+                                SourceElementId = item.ElementId.ToString(),
+                                Action = "Recreate missing tag (source " + item.ElementId + ") manually in view '" + viewLabel + "': " + ex.Message
+                            });
+                        }
+                    }
                 }
 
                 foreach (AssemblyDocumentationViewAnnotationItem item in viewPlan.Annotations.Items
                              .Where(annotation => annotation.Kind ==
                                  AssemblyDocumentationViewAnnotationKind.SupportedDeferredDimension))
                 {
-                    CreateMappedDimension(
-                        document,
-                        source,
-                        target,
-                        targetView,
-                        item,
-                        sourceToTargetMemberIds,
-                        evidence);
+                    using (var sub = new SubTransaction(document))
+                    {
+                        sub.Start();
+                        try
+                        {
+                            CreateMappedDimension(
+                                document,
+                                source,
+                                target,
+                                targetView,
+                                item,
+                                sourceToTargetMemberIds,
+                                evidence);
+                            sub.Commit();
+                        }
+                        catch (Exception ex)
+                        {
+                            if (sub.GetStatus() == TransactionStatus.Started)
+                                sub.RollBack();
+                            if (!allowRecoverableRepairs)
+                                throw;
+                            evidence.Repairs.Add(new AssemblyDocumentationRepairItem
+                            {
+                                Kind = "Dimension placement",
+                                ViewName = viewLabel,
+                                SourceElementId = item.ElementId.ToString(),
+                                Action = "Recreate missing dimension (source " + item.ElementId + ") manually in view '" + viewLabel + "': " + ex.Message
+                            });
+                        }
+                    }
                 }
 
-                AssemblyDocumentationViewAnnotationItem unsupported = viewPlan.Annotations.Items
-                    .FirstOrDefault(item => item.Kind == AssemblyDocumentationViewAnnotationKind.Unsupported ||
+                List<AssemblyDocumentationViewAnnotationItem> unsupportedItems = viewPlan.Annotations.Items
+                    .Where(item => item.Kind == AssemblyDocumentationViewAnnotationKind.Unsupported ||
                         item.Kind == AssemblyDocumentationViewAnnotationKind.Dimension ||
                         item.Kind == AssemblyDocumentationViewAnnotationKind.SpotDimension ||
-                        item.Kind == AssemblyDocumentationViewAnnotationKind.MultiReferenceAnnotation);
-                if (unsupported != null)
+                        item.Kind == AssemblyDocumentationViewAnnotationKind.MultiReferenceAnnotation)
+                    .ToList();
+                foreach (AssemblyDocumentationViewAnnotationItem unsupported in unsupportedItems)
                 {
-                    throw new InvalidOperationException(
-                        "View annotation " + unsupported.ElementId + " (" + unsupported.RuntimeType +
-                        ") has no approved duplication rule.");
+                    string message = "View annotation " + unsupported.ElementId + " (" + unsupported.RuntimeType +
+                        ") has no approved duplication rule.";
+                    if (!allowRecoverableRepairs)
+                        throw new InvalidOperationException(message);
+
+                    evidence.Repairs.Add(new AssemblyDocumentationRepairItem
+                    {
+                        Kind = "Unsupported annotation omitted",
+                        ViewName = viewLabel,
+                        SourceElementId = unsupported.ElementId.ToString(),
+                        Action = "Manually place or verify " + unsupported.RuntimeType + " in view '" + viewLabel + "': " + message
+                    });
                 }
             }
         }
@@ -351,7 +501,8 @@ namespace ParallelSystemsPlugin.AssemblyDuplication
             AssemblyInstance target,
             AssemblyDocumentationPlan plan,
             IReadOnlyDictionary<long, long> physicalMap,
-            AssemblyDocumentationEvidence evidence)
+            AssemblyDocumentationEvidence evidence,
+            bool allowRecoverableRepairs = false)
         {
             // Changed by Jhay: net48 has no Dictionary constructor accepting
             // IReadOnlyDictionary, so copy entries explicitly across Revit targets.
@@ -388,11 +539,14 @@ namespace ParallelSystemsPlugin.AssemblyDuplication
                     .ToList();
                 if (matches.Count != 1 || !targetMemberIds.Contains(Id(matches[0].Id)))
                 {
-                    throw new InvalidOperationException(
-                        "Documentation source Pipe Insulation " + sourceId + " hosted by " +
+                    string message = "Documentation source Pipe Insulation " + sourceId + " hosted by " +
                         Id(sourceInsulation.HostElementId) + " resolved to " + matches.Count +
                         " target dependencies on mapped host " + targetHostId +
-                        "; exactly one target assembly member is required.");
+                        "; exactly one target assembly member is required.";
+                    if (!allowRecoverableRepairs)
+                        throw new InvalidOperationException(message);
+                    evidence.Observations.Add("RECOVERABLE | " + message);
+                    continue;
                 }
                 result.Add(sourceId, Id(matches[0].Id));
                 evidence.Observations.Add(
@@ -509,11 +663,69 @@ namespace ParallelSystemsPlugin.AssemblyDuplication
                 throw new InvalidOperationException(
                     "Dimension type " + item.TypeId + " is unavailable for source " +
                     item.ElementId + ".");
-            Dimension targetDimension = document.Create.NewDimension(
-                targetView, line, targetReferences, dimensionType);
+            Dimension targetDimension = null;
+            Exception primaryDimensionError = null;
+            try
+            {
+                targetDimension = document.Create.NewDimension(
+                    targetView, line, targetReferences, dimensionType);
+            }
+            catch (Exception ex)
+            {
+                primaryDimensionError = ex;
+            }
+
+            if (targetDimension == null && plan.SegmentCount >= 2)
+            {
+                using (var sub = new SubTransaction(document))
+                {
+                    sub.Start();
+                    try
+                    {
+                        Dimension fallback = document.Create.NewDimension(targetView, line, targetReferences);
+                        if (fallback != null && fallback.IsValidObject)
+                        {
+                            if (Id(fallback.GetTypeId()) != Id(dimensionType.Id))
+                            {
+                                if (!fallback.IsValidType(dimensionType.Id))
+                                    throw new InvalidOperationException("Chained dimension fallback cannot apply source DimensionType.");
+                                ElementId replacementId = fallback.ChangeTypeId(dimensionType.Id);
+                                if (replacementId != null && !RevitApiCompatibility.IsInvalidElementId(replacementId))
+                                    fallback = document.GetElement(replacementId) as Dimension ?? fallback;
+                            }
+                            document.Regenerate();
+                            fallback = document.GetElement(fallback.Id) as Dimension;
+                            if (fallback != null && Id(fallback.GetTypeId()) == Id(dimensionType.Id) &&
+                                Id(fallback.OwnerViewId) == Id(targetView.Id))
+                            {
+                                sub.Commit();
+                                targetDimension = fallback;
+                            }
+                            else
+                            {
+                                sub.RollBack();
+                            }
+                        }
+                        else
+                        {
+                            sub.RollBack();
+                        }
+                    }
+                    catch
+                    {
+                        if (sub.GetStatus() == TransactionStatus.Started)
+                            sub.RollBack();
+                    }
+                }
+            }
+
             if (targetDimension == null)
+            {
+                if (primaryDimensionError != null)
+                    throw primaryDimensionError;
                 throw new InvalidOperationException(
                     "Revit did not create mapped dimension for source " + item.ElementId + ".");
+            }
             ApplyDimensionFormatting(targetDimension, plan.Formatting);
             evidence.Observations.Add(
                 "DEFERRED DIMENSION | source " + item.ElementId + " -> target " +
@@ -617,6 +829,19 @@ namespace ParallelSystemsPlugin.AssemblyDuplication
                         string.Empty), StringComparer.Ordinal)
                     .Select(group => group.First().Item1)
                     .ToList();
+
+                if (matches.Count > 1 && !string.IsNullOrEmpty(semantic.StableSemanticPath))
+                {
+                    string expectedTargetStable = targetElement.UniqueId + semantic.StableSemanticPath;
+                    List<Reference> exactStableMatches = matches
+                        .Where(candidate => string.Equals(
+                            TryGet(() => candidate.ConvertToStableRepresentation(document), string.Empty),
+                            expectedTargetStable,
+                            StringComparison.Ordinal))
+                        .ToList();
+                    if (exactStableMatches.Count == 1)
+                        matches = exactStableMatches;
+                }
             }
             else
             {
@@ -640,6 +865,33 @@ namespace ParallelSystemsPlugin.AssemblyDuplication
                         semantic,
                         evidence);
                 }
+                if (!string.IsNullOrEmpty(semantic.StableSemanticPath) && targetElement is FamilyInstance targetFamilyInstance)
+                {
+                    Reference parsedInstanceRef = TryGet<Reference>(
+                        () => Reference.ParseFromStableRepresentation(
+                            document,
+                            targetElement.UniqueId + semantic.StableSemanticPath),
+                        null);
+                    if (parsedInstanceRef != null)
+                    {
+                        var directFace = TryGet<GeometryObject>(
+                            () => targetElement.GetGeometryObjectFromReference(parsedInstanceRef),
+                            null) as PlanarFace;
+                        if (directFace != null)
+                        {
+                            Transform tgtTransform = targetFamilyInstance.GetTransform();
+                            XYZ actualOrigin = tgtTransform.OfPoint(directFace.Origin);
+                            XYZ actualNormal = tgtTransform.OfVector(directFace.FaceNormal).Normalize();
+                            if (actualOrigin.DistanceTo(expectedOrigin) <= ReferenceTolerance &&
+                                actualNormal.DistanceTo(expectedNormal) <= ReferenceTolerance &&
+                                Math.Abs(directFace.Area - semantic.Area) <= ReferenceTolerance)
+                            {
+                                return parsedInstanceRef;
+                            }
+                        }
+                    }
+                }
+
                 matches = candidates
                     .Where(candidate => IsMatchingPlanarSurface(
                         candidate, expectedOrigin, expectedNormal, semantic))
@@ -1042,6 +1294,16 @@ namespace ParallelSystemsPlugin.AssemblyDuplication
         {
             if (!string.IsNullOrWhiteSpace(plan.TargetName))
                 targetView.Name = plan.TargetName;
+            else
+            {
+                View sourceView = document.GetElement(
+                    RevitApiCompatibility.CreateElementId(plan.SourceViewId)) as View;
+                if (sourceView != null && !string.IsNullOrWhiteSpace(sourceView.Name) &&
+                    !string.Equals(targetView.Name, sourceView.Name, StringComparison.Ordinal))
+                {
+                    TryApply(() => targetView.Name = sourceView.Name, "name", plan, evidence);
+                }
+            }
 
             // Changed by Jhay: a view template may be assigned without controlling
             // these settings. Always attempt the source value and let Revit reject
@@ -1071,18 +1333,215 @@ namespace ParallelSystemsPlugin.AssemblyDuplication
             }
             else if (plan.CropBox != null)
             {
+                View sourceView = document.GetElement(
+                    RevitApiCompatibility.CreateElementId(plan.SourceViewId)) as View;
                 BoundingBoxXYZ sourceCrop = plan.CropBox.ToBoundingBox();
                 Transform mapping = target.GetTransform().Multiply(source.GetTransform().Inverse);
-                targetView.CropBox = new BoundingBoxXYZ
+
+                if (sourceView != null && targetView is ViewSection)
                 {
-                    Min = sourceCrop.Min,
-                    Max = sourceCrop.Max,
-                    Transform = mapping.Multiply(sourceCrop.Transform)
-                };
+                    foreach (BuiltInParameter flagParam in new[]
+                    {
+                        BuiltInParameter.VIEWER_BOUND_FAR_CLIPPING,
+                        BuiltInParameter.VIEWER_BOUND_ACTIVE_FAR,
+                        BuiltInParameter.VIEWER_BOUND_ACTIVE_NEAR,
+                        BuiltInParameter.VIEWER_ANNOTATION_CROP_ACTIVE
+                    })
+                    {
+                        Parameter sp = sourceView.get_Parameter(flagParam);
+                        Parameter tp = targetView.get_Parameter(flagParam);
+                        if (sp != null && tp != null && !tp.IsReadOnly && sp.StorageType == StorageType.Integer)
+                        {
+                            TryApply(() => tp.Set(sp.AsInteger()), flagParam.ToString(), plan, evidence);
+                        }
+                    }
+                    document.Regenerate();
+                }
+
+                BoundingBoxXYZ currentTargetCrop = targetView.CropBox;
+                if (currentTargetCrop != null)
+                {
+                    Transform targetInverse = currentTargetCrop.Transform.Inverse;
+                    var mappedCorners = new List<XYZ>(8);
+                    foreach (double x in new[] { sourceCrop.Min.X, sourceCrop.Max.X })
+                    foreach (double y in new[] { sourceCrop.Min.Y, sourceCrop.Max.Y })
+                    foreach (double z in new[] { sourceCrop.Min.Z, sourceCrop.Max.Z })
+                    {
+                        XYZ sourceWorld = sourceCrop.Transform.OfPoint(new XYZ(x, y, z));
+                        XYZ targetWorld = mapping.OfPoint(sourceWorld);
+                        mappedCorners.Add(targetInverse.OfPoint(targetWorld));
+                    }
+
+                    targetView.CropBox = new BoundingBoxXYZ
+                    {
+                        Min = new XYZ(
+                            mappedCorners.Min(p => p.X),
+                            mappedCorners.Min(p => p.Y),
+                            mappedCorners.Min(p => p.Z)),
+                        Max = new XYZ(
+                            mappedCorners.Max(p => p.X),
+                            mappedCorners.Max(p => p.Y),
+                            mappedCorners.Max(p => p.Z)),
+                        Transform = currentTargetCrop.Transform
+                    };
+                }
+                else
+                {
+                    targetView.CropBox = new BoundingBoxXYZ
+                    {
+                        Min = sourceCrop.Min,
+                        Max = sourceCrop.Max,
+                        Transform = mapping.Multiply(sourceCrop.Transform)
+                    };
+                }
+
                 targetView.CropBoxActive = plan.CropBoxActive;
                 targetView.CropBoxVisible = plan.CropBoxVisible;
+                document.Regenerate();
+
+                if (sourceView != null && targetView is ViewSection)
+                {
+                    ApplyRelative2DClippingPlanes(document, sourceView, targetView, sourceCrop, mapping, plan, evidence);
+                }
             }
             document.Regenerate();
+        }
+
+        private static void SyncSectionMarkersAndVisibility(
+            Document document,
+            AssemblyInstance source,
+            AssemblyInstance target,
+            AssemblyDocumentationPlan plan,
+            IReadOnlyDictionary<long, long> targetViewIds,
+            AssemblyDocumentationEvidence evidence)
+        {
+            Transform mapping = target.GetTransform().Multiply(source.GetTransform().Inverse);
+            var viewerFilter = new ElementCategoryFilter(BuiltInCategory.OST_Viewers);
+
+            foreach (AssemblyDocumentationViewPlan viewPlan in plan.Views)
+            {
+                if (viewPlan.IsSchedule)
+                    continue;
+                if (!targetViewIds.TryGetValue(viewPlan.SourceViewId, out long targetViewId))
+                    continue;
+
+                var sourceView = document.GetElement(RevitApiCompatibility.CreateElementId(viewPlan.SourceViewId)) as ViewSection;
+                var targetView = document.GetElement(RevitApiCompatibility.CreateElementId(targetViewId)) as ViewSection;
+                if (sourceView == null || targetView == null)
+                    continue;
+
+                List<ElementId> sourceMarkerIds = sourceView.GetDependentElements(viewerFilter).ToList();
+                List<ElementId> targetMarkerIds = targetView.GetDependentElements(viewerFilter).ToList();
+                if (sourceMarkerIds.Count != 1 || targetMarkerIds.Count != 1)
+                    continue;
+
+                ElementId targetMarkerId = targetMarkerIds[0];
+                Element sourceMarker = document.GetElement(sourceMarkerIds[0]);
+                Element targetMarker = document.GetElement(targetMarkerId);
+                if (sourceMarker == null || targetMarker == null)
+                    continue;
+
+                XYZ deltaOrigin = mapping.OfPoint(sourceView.Origin) - targetView.Origin;
+                if (deltaOrigin.GetLength() > 1e-6)
+                {
+                    bool pinned = targetMarker.Pinned;
+                    if (pinned)
+                        targetMarker.Pinned = false;
+                    try
+                    {
+                        ElementTransformUtils.MoveElement(document, targetMarkerId, deltaOrigin);
+                        document.Regenerate();
+                        ApplyViewSettings(document, source, target, targetView, viewPlan, evidence);
+                    }
+                    catch (Exception ex)
+                    {
+                        evidence.Observations.Add("INFO | Section marker move skipped for view " + viewPlan.SourceViewId + ": " + ex.Message);
+                    }
+                    finally
+                    {
+                        if (pinned && targetMarker.IsValidObject)
+                            targetMarker.Pinned = true;
+                    }
+                }
+
+                foreach (AssemblyDocumentationViewPlan hostPlan in plan.Views)
+                {
+                    if (hostPlan.IsSchedule || hostPlan.SourceViewId == viewPlan.SourceViewId)
+                        continue;
+                    if (!targetViewIds.TryGetValue(hostPlan.SourceViewId, out long targetHostId))
+                        continue;
+
+                    View sourceHost = document.GetElement(RevitApiCompatibility.CreateElementId(hostPlan.SourceViewId)) as View;
+                    View targetHost = document.GetElement(RevitApiCompatibility.CreateElementId(targetHostId)) as View;
+                    if (sourceHost == null || targetHost == null)
+                        continue;
+
+                    if (sourceMarker.IsHidden(sourceHost) && !targetMarker.IsHidden(targetHost) && targetMarker.CanBeHidden(targetHost))
+                    {
+                        TryApply(() => targetHost.HideElements(new[] { targetMarkerId }), "hide section marker", viewPlan, evidence);
+                    }
+                }
+            }
+        }
+
+        private static void ApplyRelative2DClippingPlanes(
+            Document document,
+            View sourceView,
+            View targetView,
+            BoundingBoxXYZ sourceCrop,
+            Transform mapping,
+            AssemblyDocumentationViewPlan plan,
+            AssemblyDocumentationEvidence evidence)
+        {
+            for (int pass = 0; pass < 2; pass++)
+            {
+                BoundingBoxXYZ targetCrop = targetView.CropBox;
+                if (targetCrop == null)
+                    return;
+
+                Transform targetFrame = targetCrop.Transform;
+                bool nearActive = TryGet(() => sourceView.get_Parameter(BuiltInParameter.VIEWER_BOUND_ACTIVE_NEAR)?.AsInteger() == 1, false);
+                bool farActive = TryGet(() =>
+                {
+                    int activeFar = sourceView.get_Parameter(BuiltInParameter.VIEWER_BOUND_ACTIVE_FAR)?.AsInteger() ?? 0;
+                    int farClipping = sourceView.get_Parameter(BuiltInParameter.VIEWER_BOUND_FAR_CLIPPING)?.AsInteger() ?? 0;
+                    return activeFar == 1 || farClipping != 0;
+                }, false);
+
+                bool wroteAny = false;
+                if (nearActive)
+                {
+                    double sourceNearOffset = TryGet(() => sourceView.get_Parameter(BuiltInParameter.VIEWER_BOUND_OFFSET_NEAR)?.AsDouble() ?? 0.0, 0.0);
+                    XYZ sourceNearWorld = sourceCrop.Transform.Origin.Subtract(sourceCrop.Transform.BasisZ.Multiply(sourceNearOffset));
+                    XYZ desiredNearWorld = mapping.OfPoint(sourceNearWorld);
+                    double targetNearOffset = targetFrame.Origin.Subtract(desiredNearWorld).DotProduct(targetFrame.BasisZ);
+                    Parameter nearParam = targetView.get_Parameter(BuiltInParameter.VIEWER_BOUND_OFFSET_NEAR);
+                    if (nearParam != null && !nearParam.IsReadOnly)
+                    {
+                        TryApply(() => nearParam.Set(targetNearOffset), "VIEWER_BOUND_OFFSET_NEAR", plan, evidence);
+                        wroteAny = true;
+                    }
+                }
+
+                if (farActive)
+                {
+                    double sourceFarOffset = TryGet(() => sourceView.get_Parameter(BuiltInParameter.VIEWER_BOUND_OFFSET_FAR)?.AsDouble() ?? 0.0, 0.0);
+                    XYZ sourceFarWorld = sourceCrop.Transform.Origin.Subtract(sourceCrop.Transform.BasisZ.Multiply(sourceFarOffset));
+                    XYZ desiredFarWorld = mapping.OfPoint(sourceFarWorld);
+                    double targetFarOffset = targetFrame.Origin.Subtract(desiredFarWorld).DotProduct(targetFrame.BasisZ);
+                    Parameter farParam = targetView.get_Parameter(BuiltInParameter.VIEWER_BOUND_OFFSET_FAR);
+                    if (farParam != null && !farParam.IsReadOnly)
+                    {
+                        TryApply(() => farParam.Set(targetFarOffset), "VIEWER_BOUND_OFFSET_FAR", plan, evidence);
+                        wroteAny = true;
+                    }
+                }
+
+                if (wroteAny)
+                    document.Regenerate();
+                else
+                    break;
+            }
         }
 
         private static void ApplyViewportSettings(
@@ -1185,10 +1644,39 @@ namespace ParallelSystemsPlugin.AssemblyDuplication
             return targetId;
         }
 
-        private static void RunTransaction(Document document, string name, Action action)
+        private sealed class SilentFailuresPreprocessor : IFailuresPreprocessor
+        {
+            public FailureProcessingResult PreprocessFailures(FailuresAccessor failuresAccessor)
+            {
+                bool hasErrors = false;
+                foreach (FailureMessageAccessor failure in failuresAccessor.GetFailureMessages())
+                {
+                    if (failure.GetSeverity() == FailureSeverity.Warning)
+                    {
+                        failuresAccessor.DeleteWarning(failure);
+                    }
+                    else if (failure.GetSeverity() == FailureSeverity.Error)
+                    {
+                        hasErrors = true;
+                    }
+                }
+                return hasErrors
+                    ? FailureProcessingResult.ProceedWithRollBack
+                    : FailureProcessingResult.Continue;
+            }
+        }
+
+        private static void RunTransaction(Document document, string name, Action action, bool suppressInteractiveFailures = false)
         {
             using (var transaction = new Transaction(document, name))
             {
+                if (suppressInteractiveFailures)
+                {
+                    FailureHandlingOptions options = transaction.GetFailureHandlingOptions();
+                    options.SetFailuresPreprocessor(new SilentFailuresPreprocessor());
+                    options.SetClearAfterRollback(true);
+                    transaction.SetFailureHandlingOptions(options);
+                }
                 TransactionStatus started = transaction.Start();
                 if (started != TransactionStatus.Started)
                     throw new InvalidOperationException("Transaction '" + name + "' did not start: " + started + ".");
@@ -1215,5 +1703,154 @@ namespace ParallelSystemsPlugin.AssemblyDuplication
         }
 
         private static long Id(ElementId id) => RevitApiCompatibility.GetElementIdValue(id);
+
+        private static void ApplySelectedRevision(
+            Document document,
+            ViewSheet sourceSheet,
+            ViewSheet targetSheet,
+            long? selectedRevisionId,
+            AssemblyDocumentationEvidence evidence)
+        {
+            if (targetSheet == null || (sourceSheet != null && Id(sourceSheet.Id) == Id(targetSheet.Id)))
+                throw new InvalidOperationException("Revision assignment attempted on an invalid or source sheet.");
+
+            var revisionIds = new List<ElementId>();
+            if (selectedRevisionId.HasValue)
+            {
+                ElementId revId = RevitApiCompatibility.CreateElementId(selectedRevisionId.Value);
+                if (document.GetElement(revId) is Revision)
+                    revisionIds.Add(revId);
+            }
+
+            targetSheet.SetAdditionalRevisionIds(revisionIds);
+            evidence.Observations.Add(
+                "SHEET REVISION SET | target sheet " + Id(targetSheet.Id) +
+                " | revision=" + (selectedRevisionId.HasValue ? selectedRevisionId.Value.ToString() : "NONE"));
+        }
+
+        private static void CollectSheetOmissionIds(
+            Document document,
+            ViewSheet sourceSheet,
+            AssemblyDocumentationPlan plan,
+            ISet<long> omittedRootIds,
+            AssemblyDocumentationEvidence evidence)
+        {
+            BoundingBoxUV outline = sourceSheet.Outline;
+            double left = 0, bottom = 0, right = 0, top = 0;
+            bool hasRegion = outline != null && outline.Max.U > outline.Min.U && outline.Max.V > outline.Min.V;
+            if (hasRegion)
+            {
+                left = (outline.Min.U + outline.Max.U) * 0.5;
+                bottom = (outline.Min.V + outline.Max.V) * 0.5;
+                right = outline.Max.U;
+                top = outline.Max.V;
+            }
+
+            long sheetId = Id(sourceSheet.Id);
+            int bomCount = 0;
+            int qrCount = 0;
+
+            foreach (Element element in new FilteredElementCollector(document, sourceSheet.Id)
+                         .WhereElementIsNotElementType())
+            {
+                if (Id(element.OwnerViewId) != sheetId)
+                    continue;
+
+                long eid = Id(element.Id);
+                bool isBomGroup = false;
+                if (hasRegion && element is Autodesk.Revit.DB.Group && element.Category != null)
+                {
+                    long catId = Id(element.Category.Id);
+                    if (catId == (long)BuiltInCategory.OST_IOSDetailGroups ||
+                        string.Equals(element.Category.Name?.Trim(), "detail groups", StringComparison.OrdinalIgnoreCase))
+                    {
+                        BoundingBoxXYZ box = element.get_BoundingBox(sourceSheet);
+                        if (box != null && !(box.Max.X < left || box.Min.X > right || box.Max.Y < bottom || box.Min.Y > top))
+                            isBomGroup = true;
+                    }
+                }
+
+                bool isQr = IsQrImage(document, element, sourceSheet, plan?.TargetAssemblyName);
+                if (isBomGroup)
+                {
+                    bomCount++;
+                    omittedRootIds.Add(eid);
+                }
+                if (isQr)
+                {
+                    qrCount++;
+                    omittedRootIds.Add(eid);
+                }
+            }
+
+            foreach (AssemblyDocumentationCategoryEItem item in plan.CategoryEItems)
+            {
+                if (omittedRootIds.Contains(item.ElementId) || omittedRootIds.Contains(item.CopyRootId))
+                    omittedRootIds.Add(item.CopyRootId);
+            }
+
+            if (omittedRootIds.Count > 0)
+            {
+                evidence.Observations.Add(
+                    "SHEET CLEANUP POLICY | source sheet " + sheetId +
+                    " unchanged | omitted BOM groups=" + bomCount +
+                    " | omitted QR images=" + qrCount +
+                    " | total omitted roots=" + omittedRootIds.Count);
+            }
+        }
+
+        private static bool IsQrImage(
+            Document document,
+            Element element,
+            ViewSheet sourceSheet,
+            string assemblyName)
+        {
+            var image = element as ImageInstance;
+            if (image == null)
+                return false;
+
+            var type = document.GetElement(element.GetTypeId()) as ImageType;
+            string imagePath = null;
+            try { imagePath = type?.Path; } catch { }
+
+            foreach (string raw in new[] { type?.Name, element.Name, imagePath })
+            {
+                if (string.IsNullOrWhiteSpace(raw))
+                    continue;
+                string normalized = raw.Replace('\\', '/').Split('/').Last().Trim();
+                normalized = Regex.Replace(normalized, @"\s*\(\d+\)$", string.Empty).Trim();
+                normalized = Regex.Replace(normalized, @"\.(?:png|jpg|jpeg|bmp|tiff?|gif|pdf)$", string.Empty, RegexOptions.IgnoreCase).Trim();
+                normalized = Regex.Replace(normalized, @"\s*\(\d+\)$", string.Empty).Trim();
+                if (Regex.IsMatch(normalized, @"(?i)(?:^|[\s_-])QR(?:[\s_-]*CODE)?(?:$|[\s_-])"))
+                    return true;
+                if (!string.IsNullOrWhiteSpace(assemblyName) &&
+                    normalized.IndexOf(assemblyName, StringComparison.OrdinalIgnoreCase) >= 0)
+                    return true;
+            }
+
+            if (sourceSheet != null)
+            {
+                BoundingBoxUV outline = sourceSheet.Outline;
+                BoundingBoxXYZ box = element.get_BoundingBox(sourceSheet);
+                if (outline != null && box != null &&
+                    outline.Max.U > outline.Min.U && outline.Max.V > outline.Min.V)
+                {
+                    double midX = (outline.Min.U + outline.Max.U) * 0.5;
+                    double midY = (outline.Min.V + outline.Max.V) * 0.5;
+                    double centerX = (box.Min.X + box.Max.X) * 0.5;
+                    double centerY = (box.Min.Y + box.Max.Y) * 0.5;
+                    double width = box.Max.X - box.Min.X;
+                    double height = box.Max.Y - box.Min.Y;
+                    if (centerX >= midX && centerY <= midY && height > 1e-6)
+                    {
+                        double aspect = width / height;
+                        if (aspect >= 0.7 && aspect <= 1.45)
+                            return true;
+                    }
+                }
+            }
+
+            return false;
+        }
     }
 }
