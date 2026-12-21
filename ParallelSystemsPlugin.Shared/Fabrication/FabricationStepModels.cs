@@ -127,6 +127,12 @@ namespace ParallelSystemsPlugin.Fabrication
     internal sealed class FabricationStepResult
     {
         public bool Succeeded { get; set; }
+#if REVIT2025_OR_GREATER
+        internal FabricationStepService.VisualFitUpPlan VisualFitUpPlan { get; set; }
+        internal int VisualReferenceCount { get; set; }
+        internal bool VisualMarkingComplete { get; set; }
+        internal string VisualMarkingStatus { get; set; }
+#endif
         public string StepFilePath { get; set; }
         public string FabricationViewName { get; set; }
         public int SourceElementCount { get; set; }

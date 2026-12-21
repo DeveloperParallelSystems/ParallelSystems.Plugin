@@ -271,10 +271,10 @@ namespace ParallelSystemsPlugin.Helpers
         // =========================================================
         // FOOTER
         // =========================================================
-        public static void AddFooter(Section section, string note, bool noteIsRed = false)
+        public static void AddFooter(Section section, string note, bool noteIsRed = false, bool noteIsBold = false)
         {
-            BuildFooter(section.Footers.Primary, note, noteIsRed);
-            BuildFooter(section.Footers.EvenPage, note, noteIsRed);
+            BuildFooter(section.Footers.Primary, note, noteIsRed, noteIsBold);
+            BuildFooter(section.Footers.EvenPage, note, noteIsRed, noteIsBold);
         }
         private static void AddLogoFixedBox(Cell cell, string path, MigraDoc.DocumentObjectModel.Unit boxWidth, MigraDoc.DocumentObjectModel.Unit boxHeight)
         {
@@ -294,7 +294,7 @@ namespace ParallelSystemsPlugin.Helpers
             img.Height = boxHeight;
         }
 
-        private static void BuildFooter(HeaderFooter footer, string note, bool noteIsRed)
+        private static void BuildFooter(HeaderFooter footer, string note, bool noteIsRed, bool noteIsBold)
         {
             var tbl = footer.AddTable();
             tbl.Borders.Visible = false;
@@ -306,6 +306,7 @@ namespace ParallelSystemsPlugin.Helpers
 
             var notePara = row.Cells[0].AddParagraph(note ?? "");
             notePara.Format.Font.Size = 9;
+            notePara.Format.Font.Bold = noteIsBold;
             notePara.Format.Font.Color = noteIsRed ? Colors.Red : Colors.DimGray;
 
             var pagePara = row.Cells[1].AddParagraph();

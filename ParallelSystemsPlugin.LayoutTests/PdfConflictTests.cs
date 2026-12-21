@@ -50,24 +50,52 @@ internal static class PdfConflictTests
             throw new InvalidOperationException("Excel export loaded PDF rendering assemblies.");
     }
 
-    public static void PdfExportStillChecksConflicts()
+    public static void PdfExportIgnoresUnrelatedAssemblies()
     {
-        Type pieceType = typeof(BomCutListReport).GetNestedType("PipePiece", BindingFlags.NonPublic);
-        object pieces = Activator.CreateInstance(typeof(List<>).MakeGenericType(pieceType));
-        MethodInfo export = typeof(BomCutListReport).GetMethod("ExportReport", BindingFlags.NonPublic | BindingFlags.Static);
+        // The Excel test already loaded unsigned PdfSharp in the default context.
+        var isolated = new System.Runtime.Loader.AssemblyLoadContext("OtherAddin", isCollectible: true);
+        using (isolated.EnterContextualReflection())
+            AssemblyBuilder.DefineDynamicAssembly(new AssemblyName("PdfSharp-gdi"), AssemblyBuilderAccess.Run);
+
+        PdfRuntime.EnsureInitialized();
+        if (!System.Runtime.Loader.AssemblyLoadContext.Default.Assemblies.Any(a =>
+            a.GetName().Name == "PdfSharp-gdi" && !a.IsDynamic))
+            throw new InvalidOperationException("Our PDFsharp library was not loaded.");
+        RenderPdf();
+        isolated.Unload();
+        Console.WriteLine("PASS: PDF initialization ignores unrelated and isolated PDFsharp libraries.");
+    }
+
+    private static void RenderPdf()
+    {
+        string path = Path.Combine(Path.GetTempPath(), Guid.NewGuid() + ".pdf");
         try
         {
-            export.Invoke(null, new object[]
-            {
-                new ProcurementConfig { ExportReportsToExcel = false },
-                pieces, 6000d, 2d, 0d, "", "pdf-conflict-regression"
-            });
+            var report = new PdfReportBuilder();
+            report.Section.AddParagraph("PDF compatibility test");
+            report.Save(path);
+            using var file = File.OpenRead(path);
+            using var reader = new BinaryReader(file);
+            if (!reader.ReadBytes(5).SequenceEqual("%PDF-"u8.ToArray()))
+                throw new InvalidOperationException("Expected a rendered PDF.");
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
+    public static void PdfExportStillChecksConflicts()
+    {
+        AssemblyBuilder.DefineDynamicAssembly(new AssemblyName("PdfSharp-gdi"), AssemblyBuilderAccess.Run);
+        try
+        {
+            PdfRuntime.EnsureInitialized();
             throw new InvalidOperationException("PDF export bypassed its dependency validation.");
         }
-        catch (TargetInvocationException ex) when (ex.InnerException is FileLoadException
-            && ex.InnerException.Message.Contains("conflicting unsigned or incorrectly signed"))
+        catch (FileLoadException ex) when (ex.Message.Contains("conflicting unsigned or incorrectly signed"))
         {
-            Console.WriteLine("PASS: PDF export retains its dependency-conflict checks.");
+            Console.WriteLine("PASS: PDF export rejects unsigned PdfSharp-gdi in the default context.");
         }
     }
 }

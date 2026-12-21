@@ -228,7 +228,8 @@ namespace ParallelSystemsPlugin.AssemblyDuplication
             string targetName,
             string stagePrefix,
             AssemblyDuplicationDiagnosticResult result,
-            AssemblyDestinationLevelPlan destinationPlan = null)
+            AssemblyDestinationLevelPlan destinationPlan = null,
+            AssemblyGroupMarkerContext groupMarkerContext = null)
         {
             AssemblyInstance target = null;
             AssemblyIdentityMarkerPlacement marker = null;
@@ -237,115 +238,227 @@ namespace ParallelSystemsPlugin.AssemblyDuplication
 
             RunTransaction(document, result, stagePrefix + " copy, marker, and assembly creation", () =>
             {
-                ICollection<ElementId> copiedIds;
-                using (var options = new CopyPasteOptions())
+                bool hasHostedOrLevelHosted = sourceProductionMemberIds.Any(id =>
                 {
-                    copiedIds = ElementTransformUtils.CopyElements(
-                        document,
-                        sourceProductionMemberIds.ToList(),
-                        document,
-                        Transform.Identity,
-                        options);
+                    Element sourceMember = document.GetElement(id);
+                    return sourceMember != null &&
+                        (AssemblyDestinationLevelService.GetHostedProductionOwner(sourceMember) != null ||
+                         AssemblyDestinationLevelService.GetLevelHost(sourceMember) != null);
+                });
+
+                var strategies = new List<NativeCopyStrategy>
+                {
+                    new NativeCopyStrategy(
+                        hasHostedOrLevelHosted ? "SameDocumentHostedIdentity" : "PrimaryOrigin",
+                        hasHostedOrLevelHosted ? NativeCopyRoute.SameDocumentIdentity : NativeCopyRoute.PrimaryZero,
+                        null,
+                        false,
+                        false)
+                };
+
+                if (destinationPlan != null && !hasHostedOrLevelHosted)
+                {
+                    strategies.Add(new NativeCopyStrategy(
+                        "SameDocumentIdentityFallback",
+                        NativeCopyRoute.SameDocumentIdentity,
+                        null,
+                        false,
+                        false));
                 }
 
-                document.Regenerate();
-                List<ElementId> allCopiedIds = copiedIds?.ToList() ?? new List<ElementId>();
-                provenance.CopyReturnedIds.UnionWith(
-                    allCopiedIds.Select(RevitApiCompatibility.GetElementIdValue));
-                if (allCopiedIds.Count == 0)
-                    throw new InvalidOperationException(stagePrefix + " returned no copied elements.");
-
-                copiedProductionIds = SelectCopiedProductionIds(
-                    document,
-                    source,
-                    sourceProductionMemberIds,
-                    allCopiedIds,
-                    stagePrefix,
-                    result);
-                provenance.SelectedProductionIds.UnionWith(
-                    copiedProductionIds.Select(RevitApiCompatibility.GetElementIdValue));
-                RemoveUnmatchedCopyResults(document, copiedProductionIds, allCopiedIds, stagePrefix);
-
-                if (destinationPlan != null)
+                if (destinationPlan != null && Math.Abs(destinationPlan.DeltaZ) > CoordinateTolerance)
                 {
-                    AssemblyDestinationLevelService.MoveAndReassociate(
-                        document,
-                        sourceProductionMemberIds,
-                        copiedProductionIds,
-                        destinationPlan,
-                        result.DestinationLevelObservations);
+                    var translation = new XYZ(0.0, 0.0, destinationPlan.DeltaZ);
+                    strategies.Add(new NativeCopyStrategy(
+                        "DirectDestinationTranslation",
+                        hasHostedOrLevelHosted ? NativeCopyRoute.DirectDestinationRehost : NativeCopyRoute.DirectDestinationZero,
+                        translation,
+                        true,
+                        true));
                 }
 
-                foreach (ElementId copiedId in copiedProductionIds)
+                Exception lastFailure = null;
+                foreach (NativeCopyStrategy strategy in strategies)
                 {
-                    Element copiedElement = document.GetElement(copiedId);
-                    if (copiedElement == null)
-                        throw new InvalidOperationException(stagePrefix + " lost a requested production copy.");
-                    if (!RevitApiCompatibility.IsInvalidElementId(copiedElement.AssemblyInstanceId))
-                        throw new InvalidOperationException(stagePrefix + " copied element already belongs to an assembly.");
+                    long? savedMarkerSymbolId = groupMarkerContext?.MarkerSymbolId;
+                    target = null;
+                    marker = null;
+                    copiedProductionIds = null;
+                    provenance.CopyReturnedIds.Clear();
+                    provenance.SelectedProductionIds.Clear();
+                    provenance.MarkerRelatedIds.Clear();
+                    provenance.MembersImmediatelyAfterAssemblyCreate.Clear();
+                    provenance.HostedPipeInsulationRelationships.Clear();
+                    destinationPlan?.Validation?.Reset();
+
+                    using (var sub = new SubTransaction(document))
+                    {
+                        if (sub.Start() != TransactionStatus.Started)
+                            throw new InvalidOperationException(stagePrefix + " could not start copy subtransaction.");
+
+                        try
+                        {
+                            result.CopyMatchingObservations.Add(
+                                stagePrefix + " trying native copy strategy: " + strategy.Name);
+                            ICollection<ElementId> copiedIds = ExecuteCopyStrategy(
+                                document,
+                                sourceProductionMemberIds,
+                                strategy);
+
+                            document.Regenerate();
+                            List<ElementId> allCopiedIds = copiedIds?.ToList() ?? new List<ElementId>();
+                            provenance.CopyReturnedIds.UnionWith(
+                                allCopiedIds.Select(RevitApiCompatibility.GetElementIdValue));
+                            if (allCopiedIds.Count == 0)
+                                throw new InvalidOperationException(stagePrefix + " returned no copied elements.");
+
+                            Dictionary<long, XYZ> nearDrifts;
+                            copiedProductionIds = SelectCopiedProductionIds(
+                                document,
+                                source,
+                                sourceProductionMemberIds,
+                                allCopiedIds,
+                                stagePrefix,
+                                result,
+                                strategy.ExpectedTranslation,
+                                strategy.AllowDriftRecovery,
+                                out nearDrifts);
+                            provenance.SelectedProductionIds.UnionWith(
+                                copiedProductionIds.Select(RevitApiCompatibility.GetElementIdValue));
+                            RemoveUnmatchedCopyResults(document, copiedProductionIds, allCopiedIds, stagePrefix);
+
+                            if (nearDrifts.Count > 0)
+                            {
+                                CorrectConnectedMepDrift(
+                                    document,
+                                    sourceProductionMemberIds,
+                                    copiedProductionIds,
+                                    nearDrifts,
+                                    strategy.ExpectedTranslation,
+                                    stagePrefix,
+                                    result);
+                            }
+
+                            if (destinationPlan != null)
+                            {
+                                AssemblyDestinationLevelService.MoveAndReassociate(
+                                    document,
+                                    sourceProductionMemberIds,
+                                    copiedProductionIds,
+                                    destinationPlan,
+                                    result.DestinationLevelObservations,
+                                    strategy.CopiedAtDestination);
+                            }
+
+                            foreach (ElementId copiedId in copiedProductionIds)
+                            {
+                                Element copiedElement = document.GetElement(copiedId);
+                                if (copiedElement == null)
+                                    throw new InvalidOperationException(stagePrefix + " lost a requested production copy.");
+                                if (!RevitApiCompatibility.IsInvalidElementId(copiedElement.AssemblyInstanceId))
+                                    throw new InvalidOperationException(stagePrefix + " copied element already belongs to an assembly.");
+                            }
+
+                            if (groupMarkerContext != null && groupMarkerContext.AnchorMarkerId.HasValue)
+                            {
+                                marker = CreateGroupMarker(
+                                    document,
+                                    targetName,
+                                    destinationPlan,
+                                    groupMarkerContext);
+                            }
+                            else
+                            {
+                                marker = destinationPlan == null
+                                    ? AssemblyIdentityFamilyService.CreateMarker(
+                                        document,
+                                        baseMarkerSymbol,
+                                        targetName,
+                                        source,
+                                        sourceProductionMemberIds)
+                                    : AssemblyIdentityFamilyService.CreateMarker(
+                                        document,
+                                        baseMarkerSymbol,
+                                        targetName,
+                                        destinationPlan.DestinationLevel,
+                                        destinationPlan.TargetTransform.Origin);
+                                if (groupMarkerContext != null && !groupMarkerContext.MarkerSymbolId.HasValue)
+                                {
+                                    groupMarkerContext.MarkerSymbolId =
+                                        RevitApiCompatibility.GetElementIdValue(marker.Marker.GetTypeId());
+                                }
+                            }
+
+                            provenance.MarkerRelatedIds.Add(
+                                RevitApiCompatibility.GetElementIdValue(marker.Marker.Id));
+                            provenance.MarkerRelatedIds.UnionWith(
+                                marker.Marker.GetSubComponentIds().Select(
+                                    RevitApiCompatibility.GetElementIdValue));
+                            provenance.MarkerRelatedIds.UnionWith(
+                                marker.Marker.GetDependentElements(null).Select(
+                                    RevitApiCompatibility.GetElementIdValue));
+
+                            var combinedIds = new List<ElementId>(copiedProductionIds) { marker.Marker.Id };
+                            if (!AssemblyInstance.IsValidNamingCategory(
+                                    document,
+                                    source.NamingCategoryId,
+                                    combinedIds))
+                                throw new InvalidOperationException(stagePrefix + " naming category is not valid for the selected members.");
+                            if (!AssemblyInstance.AreElementsValidForAssembly(
+                                    document,
+                                    combinedIds,
+                                    ElementId.InvalidElementId))
+                                throw new InvalidOperationException(stagePrefix + " members are not valid for a new assembly.");
+
+                            // Changed by Jhay: snapshot fitting-hosted insulation immediately before assembly creation.
+                            CaptureHostedPipeInsulationRelationshipsBeforeAssemblyCreate(
+                                document,
+                                source,
+                                sourceProductionMemberIds,
+                                copiedProductionIds,
+                                provenance);
+
+                            target = AssemblyInstance.Create(document, combinedIds, source.NamingCategoryId);
+                            if (target == null)
+                                throw new InvalidOperationException(stagePrefix + " assembly creation returned null.");
+                            document.Regenerate();
+                            // Changed by Jhay: prove which fitting-hosted insulation Revit adds during assembly creation.
+                            CaptureHostedPipeInsulationRelationshipsAfterAssemblyCreate(
+                                document,
+                                destinationPlan == null ? 0.0 : destinationPlan.DeltaZ,
+                                target.Id,
+                                copiedProductionIds,
+                                provenance);
+                            provenance.MembersImmediatelyAfterAssemblyCreate.UnionWith(
+                                target.GetMemberIds().Select(RevitApiCompatibility.GetElementIdValue));
+                            AppendTargetMembershipPhaseObservation(
+                                document,
+                                target,
+                                combinedIds,
+                                stagePrefix + " immediately after AssemblyInstance.Create",
+                                result.CopyMatchingObservations);
+
+                            if (sub.Commit() != TransactionStatus.Committed)
+                                throw new InvalidOperationException(stagePrefix + " copy subtransaction did not commit.");
+
+                            lastFailure = null;
+                            break;
+                        }
+                        catch (Exception ex)
+                        {
+                            lastFailure = ex;
+                            if (sub.GetStatus() == TransactionStatus.Started)
+                                sub.RollBack();
+                            if (groupMarkerContext != null)
+                                groupMarkerContext.MarkerSymbolId = savedMarkerSymbolId;
+                            result.CopyMatchingObservations.Add(
+                                stagePrefix + " strategy '" + strategy.Name + "' rolled back: " + ex.Message);
+                        }
+                    }
                 }
 
-                marker = destinationPlan == null
-                    ? AssemblyIdentityFamilyService.CreateMarker(
-                        document,
-                        baseMarkerSymbol,
-                        targetName,
-                        source,
-                        sourceProductionMemberIds)
-                    : AssemblyIdentityFamilyService.CreateMarker(
-                        document,
-                        baseMarkerSymbol,
-                        targetName,
-                        destinationPlan.DestinationLevel,
-                        destinationPlan.TargetTransform.Origin);
-                provenance.MarkerRelatedIds.Add(
-                    RevitApiCompatibility.GetElementIdValue(marker.Marker.Id));
-                provenance.MarkerRelatedIds.UnionWith(
-                    marker.Marker.GetSubComponentIds().Select(
-                        RevitApiCompatibility.GetElementIdValue));
-                provenance.MarkerRelatedIds.UnionWith(
-                    marker.Marker.GetDependentElements(null).Select(
-                        RevitApiCompatibility.GetElementIdValue));
-
-                var combinedIds = new List<ElementId>(copiedProductionIds) { marker.Marker.Id };
-                if (!AssemblyInstance.IsValidNamingCategory(
-                        document,
-                        source.NamingCategoryId,
-                        combinedIds))
-                    throw new InvalidOperationException(stagePrefix + " naming category is not valid for the selected members.");
-                if (!AssemblyInstance.AreElementsValidForAssembly(
-                        document,
-                        combinedIds,
-                        ElementId.InvalidElementId))
-                    throw new InvalidOperationException(stagePrefix + " members are not valid for a new assembly.");
-
-                // Changed by Jhay: snapshot fitting-hosted insulation immediately before assembly creation.
-                CaptureHostedPipeInsulationRelationshipsBeforeAssemblyCreate(
-                    document,
-                    source,
-                    sourceProductionMemberIds,
-                    copiedProductionIds,
-                    provenance);
-
-                target = AssemblyInstance.Create(document, combinedIds, source.NamingCategoryId);
-                if (target == null)
-                    throw new InvalidOperationException(stagePrefix + " assembly creation returned null.");
-                document.Regenerate();
-                // Changed by Jhay: prove which fitting-hosted insulation Revit adds during assembly creation.
-                CaptureHostedPipeInsulationRelationshipsAfterAssemblyCreate(
-                    document,
-                    destinationPlan == null ? 0.0 : destinationPlan.DeltaZ,
-                    target.Id,
-                    copiedProductionIds,
-                    provenance);
-                provenance.MembersImmediatelyAfterAssemblyCreate.UnionWith(
-                    target.GetMemberIds().Select(RevitApiCompatibility.GetElementIdValue));
-                AppendTargetMembershipPhaseObservation(
-                    document,
-                    target,
-                    combinedIds,
-                    stagePrefix + " immediately after AssemblyInstance.Create",
-                    result.CopyMatchingObservations);
+                if (lastFailure != null)
+                    throw lastFailure;
             });
 
             if (target == null || !target.IsValidObject)
@@ -355,6 +468,25 @@ namespace ParallelSystemsPlugin.AssemblyDuplication
             {
                 throw new InvalidOperationException(
                     stagePrefix + " still shares the source AssemblyType despite its unique identity marker.");
+            }
+
+            if (groupMarkerContext != null)
+            {
+                long actualTypeId = RevitApiCompatibility.GetElementIdValue(target.GetTypeId());
+                if (groupMarkerContext.PreexistingAssemblyTypeIds != null &&
+                    groupMarkerContext.PreexistingAssemblyTypeIds.Contains(actualTypeId))
+                {
+                    throw new InvalidOperationException(
+                        stagePrefix + " matched a pre-existing AssemblyType (" + actualTypeId + "); naming is forbidden.");
+                }
+                if (groupMarkerContext.TargetTypeId.HasValue &&
+                    actualTypeId != groupMarkerContext.TargetTypeId.Value)
+                {
+                    throw new InvalidOperationException(
+                        "GROUP_TYPE_MISMATCH: source type " + groupMarkerContext.SourceTypeId +
+                        " must reuse NEW type " + groupMarkerContext.TargetTypeId.Value +
+                        ", but Revit assigned " + actualTypeId + ".");
+                }
             }
 
             AlignTargetTransform(
@@ -367,15 +499,26 @@ namespace ParallelSystemsPlugin.AssemblyDuplication
                 result,
                 destinationPlan == null ? source.GetTransform() : destinationPlan.TargetTransform);
 
-            RunTransaction(document, result, stagePrefix + " visible name", () =>
+            if (!string.Equals(target.AssemblyTypeName, targetName, StringComparison.Ordinal))
             {
-                target.AssemblyTypeName = targetName;
-                document.Regenerate();
-            });
+                RunTransaction(document, result, stagePrefix + " visible name", () =>
+                {
+                    target.AssemblyTypeName = targetName;
+                    document.Regenerate();
+                });
+            }
 
             target = document.GetElement(target.Id) as AssemblyInstance;
             if (target == null || !target.IsValidObject)
                 throw new InvalidOperationException(stagePrefix + " target is unavailable after naming.");
+
+            if (groupMarkerContext != null)
+            {
+                groupMarkerContext.TargetTypeId = RevitApiCompatibility.GetElementIdValue(target.GetTypeId());
+                groupMarkerContext.MarkerSymbolId = RevitApiCompatibility.GetElementIdValue(marker.Marker.GetTypeId());
+                if (!groupMarkerContext.AnchorMarkerId.HasValue)
+                    groupMarkerContext.AnchorMarkerId = marker.Evidence.MarkerId;
+            }
 
             // Changed by Jhay: revalidate dependency world geometry and ownership in the final target state.
             CaptureHostedPipeInsulationRelationshipsAfterAssemblyCreate(
@@ -1038,6 +1181,33 @@ namespace ParallelSystemsPlugin.AssemblyDuplication
             string stagePrefix,
             AssemblyDuplicationDiagnosticResult result)
         {
+            Dictionary<long, XYZ> unusedDrifts;
+            return SelectCopiedProductionIds(
+                document,
+                source,
+                sourceProductionIds,
+                copiedIds,
+                stagePrefix,
+                result,
+                null,
+                false,
+                out unusedDrifts);
+        }
+
+        private static List<ElementId> SelectCopiedProductionIds(
+            Document document,
+            AssemblyInstance source,
+            IReadOnlyList<ElementId> sourceProductionIds,
+            IReadOnlyCollection<ElementId> copiedIds,
+            string stagePrefix,
+            AssemblyDuplicationDiagnosticResult result,
+            XYZ expectedTranslation,
+            bool allowTargetPipeRealign,
+            out Dictionary<long, XYZ> nearDrifts)
+        {
+            XYZ expectedShift = expectedTranslation ?? XYZ.Zero;
+            nearDrifts = new Dictionary<long, XYZ>();
+            var pipeDriftCandidates = new Dictionary<long, Tuple<long, XYZ>>();
             var sourceIdValues = new HashSet<long>(
                 sourceProductionIds.Select(RevitApiCompatibility.GetElementIdValue));
             var available = copiedIds
@@ -1086,7 +1256,7 @@ namespace ParallelSystemsPlugin.AssemblyDuplication
                     else if (candidate.Evidence.IsIdentityMarker)
                         comparison = CopyGeometryComparison.Rejected("candidate is the identity marker");
                     else
-                        comparison = CompareLooseCopyGeometry(sourceEvidence, candidate.Evidence);
+                        comparison = CompareLooseCopyGeometry(sourceEvidence, candidate.Evidence, expectedShift);
 
                     candidateResults.Add(
                         candidateId + " [" + candidate.Evidence.DescribeWorldGeometry() + "] => " +
@@ -1101,6 +1271,37 @@ namespace ParallelSystemsPlugin.AssemblyDuplication
                     }
                 }
 
+                if (options.Count == 0 && allowTargetPipeRealign && sourceElement is Pipe)
+                {
+                    var rigidPipeMatches = new List<Tuple<CandidateCopy, XYZ>>();
+                    foreach (CandidateCopy candidate in sameType)
+                    {
+                        long candidateId = RevitApiCompatibility.GetElementIdValue(candidate.Id);
+                        if (sourceIdValues.Contains(candidateId) || candidate.Evidence.IsIdentityMarker)
+                            continue;
+                        XYZ drift = ComputeRigidPipeShift(sourceEvidence, candidate.Evidence, expectedShift);
+                        if (drift != null)
+                            rigidPipeMatches.Add(Tuple.Create(candidate, drift));
+                    }
+
+                    if (rigidPipeMatches.Count == 1)
+                    {
+                        CandidateCopy driftedCandidate = rigidPipeMatches[0].Item1;
+                        XYZ drift = rigidPipeMatches[0].Item2;
+                        options.Add(new CopyMatchOption
+                        {
+                            Candidate = driftedCandidate,
+                            Score = drift.GetLength()
+                        });
+                        long driftedId = RevitApiCompatibility.GetElementIdValue(driftedCandidate.Id);
+                        nearDrifts[sourceEvidence.Id] = drift;
+                        pipeDriftCandidates[sourceEvidence.Id] = Tuple.Create(driftedId, drift);
+                        result.CopyMatchingObservations.Add(
+                            stagePrefix + " NATIVE PIPE DRIFT CANDIDATE | " + sourceEvidence.Id +
+                            " -> " + driftedId + " | shift=" + FormatCoordinate(drift.GetLength()) + " ft");
+                    }
+                }
+
                 optionsBySource[sourceEvidence.Id] = options
                     .OrderBy(option => option.Score)
                     .ThenBy(option => RevitApiCompatibility.GetElementIdValue(option.Candidate.Id))
@@ -1111,6 +1312,35 @@ namespace ParallelSystemsPlugin.AssemblyDuplication
                     sourceEvidence.DescribeWorldGeometry() + "] same-category/type candidates: " +
                     (candidateResults.Count == 0 ? "<none>" : string.Join("; ", candidateResults)));
             }
+
+            if (allowTargetPipeRealign && pipeDriftCandidates.Count > 0)
+            {
+                AdmitConnectedMepFittingDrift(
+                    document,
+                    sourceProductionIds,
+                    sources,
+                    available,
+                    sourceIdValues,
+                    expectedShift,
+                    pipeDriftCandidates,
+                    optionsBySource,
+                    nearDrifts,
+                    stagePrefix,
+                    result);
+            }
+
+            FilterHostedPipeInsulationOptions(
+                document,
+                sourceProductionIds,
+                sources,
+                available,
+                sourceIdValues,
+                expectedShift,
+                pipeDriftCandidates,
+                nearDrifts,
+                optionsBySource,
+                stagePrefix,
+                result);
 
             var assignment = new Dictionary<long, CandidateCopy>();
             List<LooseCopyGeometryEvidence> assignmentOrder = sources
@@ -1144,6 +1374,15 @@ namespace ParallelSystemsPlugin.AssemblyDuplication
                     failedCandidates,
                     available));
             }
+
+            RefineTopologyMapping(
+                document,
+                sources,
+                available,
+                optionsBySource,
+                assignment,
+                stagePrefix,
+                result);
 
             var selected = sourceProductionIds
                 .Select(id => assignment[RevitApiCompatibility.GetElementIdValue(id)].Id)
@@ -1208,8 +1447,10 @@ namespace ParallelSystemsPlugin.AssemblyDuplication
 
         private static CopyGeometryComparison CompareLooseCopyGeometry(
             LooseCopyGeometryEvidence source,
-            LooseCopyGeometryEvidence candidate)
+            LooseCopyGeometryEvidence candidate,
+            XYZ expectedTranslation = null)
         {
+            XYZ translation = expectedTranslation ?? XYZ.Zero;
             if (!string.Equals(source.LocationKind, candidate.LocationKind, StringComparison.Ordinal))
                 return CopyGeometryComparison.Rejected(
                     "location kind differs (source " + source.LocationKind +
@@ -1222,15 +1463,17 @@ namespace ParallelSystemsPlugin.AssemblyDuplication
                 if (source.Start == null || candidate.Start == null)
                     return CopyGeometryComparison.Rejected("only one element has a point/curve location");
 
+                XYZ expectedStart = source.Start.Add(translation);
                 if (source.End != null || candidate.End != null)
                 {
                     if (source.End == null || candidate.End == null)
                         return CopyGeometryComparison.Rejected("only one element has a curve endpoint");
 
-                    double directStart = source.Start.DistanceTo(candidate.Start);
-                    double directEnd = source.End.DistanceTo(candidate.End);
-                    double reverseStart = source.Start.DistanceTo(candidate.End);
-                    double reverseEnd = source.End.DistanceTo(candidate.Start);
+                    XYZ expectedEnd = source.End.Add(translation);
+                    double directStart = expectedStart.DistanceTo(candidate.Start);
+                    double directEnd = expectedEnd.DistanceTo(candidate.End);
+                    double reverseStart = expectedStart.DistanceTo(candidate.End);
+                    double reverseEnd = expectedEnd.DistanceTo(candidate.Start);
                     double directMaximum = Math.Max(directStart, directEnd);
                     double reverseMaximum = Math.Max(reverseStart, reverseEnd);
                     double bestMaximum = Math.Min(directMaximum, reverseMaximum);
@@ -1247,7 +1490,7 @@ namespace ParallelSystemsPlugin.AssemblyDuplication
                 }
                 else
                 {
-                    double pointDistance = source.Start.DistanceTo(candidate.Start);
+                    double pointDistance = expectedStart.DistanceTo(candidate.Start);
                     if (pointDistance > CoordinateTolerance)
                     {
                         return CopyGeometryComparison.Rejected(
@@ -1266,8 +1509,9 @@ namespace ParallelSystemsPlugin.AssemblyDuplication
                 if (source.Mirrored != candidate.Mirrored)
                     return CopyGeometryComparison.Rejected("family mirrored state differs");
 
+                Transform expectedFamilyTransform = Transform.CreateTranslation(translation).Multiply(source.FamilyTransform);
                 double transformDifference = MaximumTransformDifference(
-                    source.FamilyTransform,
+                    expectedFamilyTransform,
                     candidate.FamilyTransform);
                 if (transformDifference > CoordinateTolerance)
                 {
@@ -1284,7 +1528,7 @@ namespace ParallelSystemsPlugin.AssemblyDuplication
                 if (source.BoundsCenter == null || candidate.BoundsCenter == null)
                     return CopyGeometryComparison.Rejected("only one element has a world bounding box");
 
-                double centerDifference = source.BoundsCenter.DistanceTo(candidate.BoundsCenter);
+                double centerDifference = source.BoundsCenter.Add(translation).DistanceTo(candidate.BoundsCenter);
                 double extentsDifference = source.BoundsExtents.DistanceTo(candidate.BoundsExtents);
                 if (centerDifference > CoordinateTolerance || extentsDifference > CoordinateTolerance)
                 {
@@ -1918,10 +2162,63 @@ namespace ParallelSystemsPlugin.AssemblyDuplication
                 !string.Equals(left.LocationKind, right.LocationKind, StringComparison.Ordinal))
                 return false;
 
-            return string.Equals(
+            if (string.Equals(
+                    left.PlacementFingerprint,
+                    right.PlacementFingerprint,
+                    StringComparison.Ordinal))
+                return true;
+
+            return PlacementFingerprintsMatchWithinTolerance(
                 left.PlacementFingerprint,
                 right.PlacementFingerprint,
-                StringComparison.Ordinal);
+                CoordinateTolerance);
+        }
+
+        private static bool PlacementFingerprintsMatchWithinTolerance(
+            string left,
+            string right,
+            double tolerance)
+        {
+            if (string.IsNullOrEmpty(left) || string.IsNullOrEmpty(right))
+                return false;
+
+            string[] leftTokens = left.Split(new[] { ';' }, StringSplitOptions.RemoveEmptyEntries);
+            string[] rightTokens = right.Split(new[] { ';' }, StringSplitOptions.RemoveEmptyEntries);
+            if (leftTokens.Length != rightTokens.Length)
+                return false;
+
+            for (int i = 0; i < leftTokens.Length; i++)
+            {
+                if (string.Equals(leftTokens[i], rightTokens[i], StringComparison.Ordinal))
+                    continue;
+
+                int leftEq = leftTokens[i].IndexOf('=');
+                int rightEq = rightTokens[i].IndexOf('=');
+                if (leftEq <= 0 || rightEq <= 0)
+                    return false;
+
+                string leftKey = leftTokens[i].Substring(0, leftEq);
+                string rightKey = rightTokens[i].Substring(0, rightEq);
+                if (!string.Equals(leftKey, rightKey, StringComparison.Ordinal))
+                    return false;
+
+                string[] leftCoords = leftTokens[i].Substring(leftEq + 1).Split(',');
+                string[] rightCoords = rightTokens[i].Substring(rightEq + 1).Split(',');
+                if (leftCoords.Length != rightCoords.Length)
+                    return false;
+
+                for (int j = 0; j < leftCoords.Length; j++)
+                {
+                    if (!double.TryParse(leftCoords[j], NumberStyles.Float, CultureInfo.InvariantCulture, out double lv) ||
+                        !double.TryParse(rightCoords[j], NumberStyles.Float, CultureInfo.InvariantCulture, out double rv) ||
+                        Math.Abs(lv - rv) > tolerance)
+                    {
+                        return false;
+                    }
+                }
+            }
+
+            return true;
         }
 
         private static bool RelativePlacementMatches(
@@ -2414,6 +2711,927 @@ namespace ParallelSystemsPlugin.AssemblyDuplication
                     FormatCoordinate(point.Y) + "," +
                     FormatCoordinate(point.Z) + ")";
             }
+        }
+
+        private enum NativeCopyRoute
+        {
+            PrimaryZero,
+            SameDocumentIdentity,
+            DirectDestinationZero,
+            DirectDestinationRehost
+        }
+
+        private sealed class NativeCopyStrategy
+        {
+            public NativeCopyStrategy(
+                string name,
+                NativeCopyRoute route,
+                XYZ expectedTranslation,
+                bool copiedAtDestination,
+                bool allowDriftRecovery)
+            {
+                Name = name;
+                Route = route;
+                ExpectedTranslation = expectedTranslation;
+                CopiedAtDestination = copiedAtDestination;
+                AllowDriftRecovery = allowDriftRecovery;
+            }
+
+            public string Name { get; }
+            public NativeCopyRoute Route { get; }
+            public XYZ ExpectedTranslation { get; }
+            public bool CopiedAtDestination { get; }
+            public bool AllowDriftRecovery { get; }
+        }
+
+        private static ICollection<ElementId> ExecuteCopyStrategy(
+            Document document,
+            IReadOnlyList<ElementId> sourceProductionMemberIds,
+            NativeCopyStrategy strategy)
+        {
+            var ids = sourceProductionMemberIds.ToList();
+            switch (strategy.Route)
+            {
+                case NativeCopyRoute.PrimaryZero:
+                    return ElementTransformUtils.CopyElements(document, ids, XYZ.Zero);
+                case NativeCopyRoute.SameDocumentIdentity:
+                    using (var options = new CopyPasteOptions())
+                        return ElementTransformUtils.CopyElements(document, ids, document, Transform.Identity, options);
+                case NativeCopyRoute.DirectDestinationZero:
+                    return ElementTransformUtils.CopyElements(document, ids, strategy.ExpectedTranslation);
+                case NativeCopyRoute.DirectDestinationRehost:
+                    using (var options = new CopyPasteOptions())
+                        return ElementTransformUtils.CopyElements(
+                            document,
+                            ids,
+                            document,
+                            Transform.CreateTranslation(strategy.ExpectedTranslation),
+                            options);
+                default:
+                    throw new InvalidOperationException("Unsupported copy strategy: " + strategy.Route);
+            }
+        }
+
+        private static AssemblyIdentityMarkerPlacement CreateGroupMarker(
+            Document document,
+            string targetName,
+            AssemblyDestinationLevelPlan destinationPlan,
+            AssemblyGroupMarkerContext groupMarkerContext)
+        {
+            if (destinationPlan == null || !groupMarkerContext.AnchorMarkerId.HasValue ||
+                !groupMarkerContext.MarkerSymbolId.HasValue || !groupMarkerContext.TargetTypeId.HasValue)
+            {
+                throw new InvalidOperationException("Group marker context is incomplete.");
+            }
+
+            var anchor = document.GetElement(RevitApiCompatibility.CreateElementId(groupMarkerContext.AnchorMarkerId.Value)) as FamilyInstance;
+            if (anchor == null || !anchor.IsValidObject ||
+                RevitApiCompatibility.GetElementIdValue(anchor.GetTypeId()) != groupMarkerContext.MarkerSymbolId.Value)
+            {
+                throw new InvalidOperationException("The successful NEW group identity marker changed or disappeared.");
+            }
+
+            var anchorAssembly = document.GetElement(anchor.AssemblyInstanceId) as AssemblyInstance;
+            if (anchorAssembly == null || !anchorAssembly.IsValidObject ||
+                RevitApiCompatibility.GetElementIdValue(anchorAssembly.GetTypeId()) != groupMarkerContext.TargetTypeId.Value)
+            {
+                throw new InvalidOperationException("The NEW group marker no longer belongs to the expected NEW type.");
+            }
+
+            Transform anchorFrame = anchorAssembly.GetTransform();
+            Transform anchorMarkerTransform = anchor.GetTransform();
+            Transform wanted = destinationPlan.TargetTransform;
+            Transform copyTransform = wanted.Multiply(anchorFrame.Inverse);
+
+            ICollection<ElementId> copiedIds;
+            using (var options = new CopyPasteOptions())
+            {
+                copiedIds = ElementTransformUtils.CopyElements(
+                    document,
+                    new List<ElementId> { anchor.Id },
+                    document,
+                    copyTransform,
+                    options);
+            }
+
+            document.Regenerate();
+            List<ElementId> copied = copiedIds?.ToList() ?? new List<ElementId>();
+            if (copied.Count != 1)
+                throw new InvalidOperationException("Group marker copy returned unexpected dependencies.");
+
+            var marker = document.GetElement(copied[0]) as FamilyInstance;
+            if (marker == null || !marker.IsValidObject ||
+                RevitApiCompatibility.GetElementIdValue(marker.Id) == RevitApiCompatibility.GetElementIdValue(anchor.Id) ||
+                RevitApiCompatibility.GetElementIdValue(marker.GetTypeId()) != groupMarkerContext.MarkerSymbolId.Value ||
+                !RevitApiCompatibility.IsInvalidElementId(marker.AssemblyInstanceId))
+            {
+                throw new InvalidOperationException("Copied group marker is not a new independent member of the approved marker type.");
+            }
+
+            Level level = destinationPlan.DestinationLevel;
+            XYZ expectedOrigin = wanted.Origin;
+            double expectedOffset = expectedOrigin.Z - level.ProjectElevation;
+            Parameter offset = marker.get_Parameter(BuiltInParameter.INSTANCE_FREE_HOST_OFFSET_PARAM);
+            if (offset == null)
+                throw new InvalidOperationException("Copied group marker has no level offset.");
+            if (Math.Abs(offset.AsDouble() - expectedOffset) > CoordinateTolerance)
+            {
+                if (offset.IsReadOnly || !offset.Set(expectedOffset))
+                    throw new InvalidOperationException("Cannot set the copied group marker offset.");
+                document.Regenerate();
+            }
+
+            var markerPoint = marker.Location as LocationPoint;
+            if (marker.Host != null || marker.SuperComponent != null ||
+                marker.GetSubComponentIds().Count > 0 ||
+                markerPoint == null || markerPoint.Point.DistanceTo(expectedOrigin) > CoordinateTolerance)
+            {
+                throw new InvalidOperationException("Copied group identity marker does not match target local origin/hosting rules.");
+            }
+
+            Transform currentAnchor = anchor.GetTransform();
+            Transform currentAnchorFrame = anchorAssembly.GetTransform();
+            if (MaximumTransformDifference(currentAnchor, anchorMarkerTransform) > CoordinateTolerance ||
+                MaximumTransformDifference(currentAnchorFrame, anchorFrame) > CoordinateTolerance)
+            {
+                throw new InvalidOperationException("Copying the group marker mutated the earlier NEW target.");
+            }
+
+            Transform expectedMarker = copyTransform.Multiply(anchorMarkerTransform);
+            Transform actualMarker = marker.GetTransform();
+            if (MaximumTransformDifference(expectedMarker, actualMarker) > CoordinateTolerance)
+                throw new InvalidOperationException("Group marker relative transform differs from anchor.");
+
+            var symbol = document.GetElement(marker.GetTypeId()) as FamilySymbol;
+            return new AssemblyIdentityMarkerPlacement
+            {
+                Marker = marker,
+                Symbol = symbol,
+                Evidence = new AssemblyIdentityMarkerEvidence
+                {
+                    MarkerId = RevitApiCompatibility.GetElementIdValue(marker.Id),
+                    SymbolId = groupMarkerContext.MarkerSymbolId.Value,
+                    SymbolName = symbol == null ? targetName : symbol.Name,
+                    LevelId = RevitApiCompatibility.GetElementIdValue(level.Id),
+                    Offset = offset.AsDouble()
+                }
+            };
+        }
+
+        private static bool IsSupportedRecoveryDisplacement(XYZ displacement)
+        {
+            if (displacement == null ||
+                double.IsNaN(displacement.X) || double.IsInfinity(displacement.X) ||
+                double.IsNaN(displacement.Y) || double.IsInfinity(displacement.Y) ||
+                double.IsNaN(displacement.Z) || double.IsInfinity(displacement.Z))
+            {
+                return false;
+            }
+
+            double magnitude = displacement.GetLength();
+            if (magnitude <= CoordinateTolerance)
+                return false;
+            if (magnitude <= 0.0025)
+                return true;
+
+            return Math.Abs(displacement.X) <= CoordinateTolerance &&
+                Math.Abs(displacement.Y) <= CoordinateTolerance &&
+                Math.Abs(displacement.Z) <= 0.008 &&
+                magnitude <= 0.008;
+        }
+
+        private static XYZ ComputeRigidPipeShift(
+            LooseCopyGeometryEvidence source,
+            LooseCopyGeometryEvidence candidate,
+            XYZ expectedTranslation)
+        {
+            if (!string.Equals(source.LocationKind, candidate.LocationKind, StringComparison.Ordinal) ||
+                source.Start == null || source.End == null ||
+                candidate.Start == null || candidate.End == null)
+            {
+                return null;
+            }
+
+            XYZ shiftStart = candidate.Start.Subtract(source.Start.Add(expectedTranslation));
+            XYZ shiftEnd = candidate.End.Subtract(source.End.Add(expectedTranslation));
+            if (shiftStart.DistanceTo(shiftEnd) > CoordinateTolerance)
+                return null;
+
+            if (source.BoundsCenter != null && candidate.BoundsCenter != null)
+            {
+                if (source.BoundsExtents.DistanceTo(candidate.BoundsExtents) > CoordinateTolerance)
+                    return null;
+                XYZ boundsShift = candidate.BoundsCenter.Subtract(source.BoundsCenter.Add(expectedTranslation));
+                if (boundsShift.DistanceTo(shiftStart) > CoordinateTolerance)
+                    return null;
+            }
+
+            return IsSupportedRecoveryDisplacement(shiftStart) ? shiftStart : null;
+        }
+
+        private static XYZ ComputeRigidFamilyShift(
+            LooseCopyGeometryEvidence source,
+            LooseCopyGeometryEvidence candidate,
+            XYZ expectedTranslation)
+        {
+            if (!string.Equals(source.LocationKind, candidate.LocationKind, StringComparison.Ordinal) ||
+                source.FamilyTransform == null || candidate.FamilyTransform == null ||
+                source.Mirrored != candidate.Mirrored)
+            {
+                return null;
+            }
+
+            if (source.FamilyTransform.BasisX.DistanceTo(candidate.FamilyTransform.BasisX) > CoordinateTolerance ||
+                source.FamilyTransform.BasisY.DistanceTo(candidate.FamilyTransform.BasisY) > CoordinateTolerance ||
+                source.FamilyTransform.BasisZ.DistanceTo(candidate.FamilyTransform.BasisZ) > CoordinateTolerance)
+            {
+                return null;
+            }
+
+            XYZ originShift = candidate.FamilyTransform.Origin.Subtract(source.FamilyTransform.Origin.Add(expectedTranslation));
+            if (source.Start != null && candidate.Start != null)
+            {
+                XYZ pointShift = candidate.Start.Subtract(source.Start.Add(expectedTranslation));
+                if (originShift.DistanceTo(pointShift) > CoordinateTolerance)
+                    return null;
+            }
+
+            if (source.BoundsCenter != null && candidate.BoundsCenter != null)
+            {
+                if (source.BoundsExtents.DistanceTo(candidate.BoundsExtents) > CoordinateTolerance)
+                    return null;
+                XYZ boundsShift = candidate.BoundsCenter.Subtract(source.BoundsCenter.Add(expectedTranslation));
+                if (originShift.DistanceTo(boundsShift) > CoordinateTolerance)
+                    return null;
+            }
+
+            return IsSupportedRecoveryDisplacement(originShift) ? originShift : null;
+        }
+
+        private static XYZ ComputeRigidInsulationShift(
+            LooseCopyGeometryEvidence source,
+            LooseCopyGeometryEvidence candidate,
+            XYZ expectedTranslation)
+        {
+            if (source.BoundsCenter == null || candidate.BoundsCenter == null)
+                return null;
+            if (source.BoundsExtents.DistanceTo(candidate.BoundsExtents) > CoordinateTolerance)
+                return null;
+
+            XYZ shift = candidate.BoundsCenter.Subtract(source.BoundsCenter.Add(expectedTranslation));
+            return IsSupportedRecoveryDisplacement(shift) ? shift : null;
+        }
+
+        private static void GetConnectorEvidence(
+            Element element,
+            ISet<long> allowedMemberIds,
+            out int connectorCount,
+            out List<long> connectedNeighborIds)
+        {
+            connectorCount = 0;
+            connectedNeighborIds = new List<long>();
+            ConnectorManager manager = null;
+            var pipe = element as Pipe;
+            if (pipe != null)
+                manager = pipe.ConnectorManager;
+            else
+            {
+                var familyInstance = element as FamilyInstance;
+                manager = familyInstance?.MEPModel?.ConnectorManager;
+            }
+
+            if (manager == null || manager.Connectors == null)
+                return;
+
+            long selfId = RevitApiCompatibility.GetElementIdValue(element.Id);
+            foreach (Connector connector in manager.Connectors)
+            {
+                if (connector == null)
+                    continue;
+                connectorCount++;
+                ConnectorSet refs = connector.AllRefs;
+                if (refs == null)
+                    continue;
+                foreach (Connector other in refs)
+                {
+                    if (other?.Owner == null)
+                        continue;
+                    long ownerId = RevitApiCompatibility.GetElementIdValue(other.Owner.Id);
+                    if (ownerId != selfId && allowedMemberIds.Contains(ownerId))
+                        connectedNeighborIds.Add(ownerId);
+                }
+            }
+
+            connectedNeighborIds.Sort();
+        }
+
+        private static void BuildSourceMepComponentMap(
+            Document document,
+            IReadOnlyList<ElementId> sourceIds,
+            out Dictionary<long, int> componentByMember,
+            out Dictionary<int, List<long>> membersByComponent)
+        {
+            componentByMember = new Dictionary<long, int>();
+            membersByComponent = new Dictionary<int, List<long>>();
+
+            var idValues = sourceIds.Select(RevitApiCompatibility.GetElementIdValue).OrderBy(x => x).ToList();
+            var idSet = new HashSet<long>(idValues);
+            var adjacency = idValues.ToDictionary(id => id, id => new HashSet<long>());
+
+            foreach (long id in idValues)
+            {
+                Element el = document.GetElement(RevitApiCompatibility.CreateElementId(id));
+                if (el == null)
+                    continue;
+                int connCount;
+                List<long> neighbors;
+                GetConnectorEvidence(el, idSet, out connCount, out neighbors);
+                foreach (long neighbor in neighbors)
+                {
+                    adjacency[id].Add(neighbor);
+                    adjacency[neighbor].Add(id);
+                }
+
+                Element hostedOwner = AssemblyDestinationLevelService.GetHostedProductionOwner(el);
+                if (hostedOwner != null)
+                {
+                    long hostId = RevitApiCompatibility.GetElementIdValue(hostedOwner.Id);
+                    if (idSet.Contains(hostId))
+                    {
+                        adjacency[id].Add(hostId);
+                        adjacency[hostId].Add(id);
+                    }
+                }
+            }
+
+            int componentIndex = 0;
+            foreach (long startId in idValues)
+            {
+                if (componentByMember.ContainsKey(startId))
+                    continue;
+
+                var members = new List<long>();
+                var queue = new Queue<long>();
+                queue.Enqueue(startId);
+                componentByMember[startId] = componentIndex;
+
+                while (queue.Count > 0)
+                {
+                    long current = queue.Dequeue();
+                    members.Add(current);
+                    foreach (long next in adjacency[current].OrderBy(x => x))
+                    {
+                        if (!componentByMember.ContainsKey(next))
+                        {
+                            componentByMember[next] = componentIndex;
+                            queue.Enqueue(next);
+                        }
+                    }
+                }
+
+                members.Sort();
+                membersByComponent[componentIndex] = members;
+                componentIndex++;
+            }
+        }
+
+        private static bool IsPipeFittingOrAccessory(Element element)
+        {
+            if (element?.Category == null)
+                return false;
+            long catId = RevitApiCompatibility.GetElementIdValue(element.Category.Id);
+            return catId == (long)BuiltInCategory.OST_PipeFitting ||
+                catId == (long)BuiltInCategory.OST_PipeAccessory;
+        }
+
+        private static void AdmitConnectedMepFittingDrift(
+            Document document,
+            IReadOnlyList<ElementId> sourceProductionIds,
+            IReadOnlyList<LooseCopyGeometryEvidence> sources,
+            IReadOnlyList<CandidateCopy> available,
+            ISet<long> sourceIdValues,
+            XYZ expectedShift,
+            IReadOnlyDictionary<long, Tuple<long, XYZ>> pipeDriftCandidates,
+            IDictionary<long, List<CopyMatchOption>> optionsBySource,
+            IDictionary<long, XYZ> nearDrifts,
+            string stagePrefix,
+            AssemblyDuplicationDiagnosticResult result)
+        {
+            Dictionary<long, int> componentOf;
+            Dictionary<int, List<long>> unusedMembers;
+            BuildSourceMepComponentMap(document, sourceProductionIds, out componentOf, out unusedMembers);
+
+            var shiftByComponent = new Dictionary<int, XYZ>();
+            foreach (KeyValuePair<long, Tuple<long, XYZ>> entry in pipeDriftCandidates)
+            {
+                int comp = componentOf[entry.Key];
+                XYZ existing;
+                if (shiftByComponent.TryGetValue(comp, out existing))
+                {
+                    if (existing.DistanceTo(entry.Value.Item2) > CoordinateTolerance)
+                        throw new InvalidOperationException("Different native rigid drifts in one connected piping component; refusing guessed correction.");
+                }
+                else
+                {
+                    shiftByComponent[comp] = entry.Value.Item2;
+                }
+            }
+
+            foreach (LooseCopyGeometryEvidence source in sources)
+            {
+                if (optionsBySource[source.Id].Count > 0)
+                    continue;
+
+                Element native = document.GetElement(RevitApiCompatibility.CreateElementId(source.Id));
+                if (!(native is FamilyInstance) || !IsPipeFittingOrAccessory(native))
+                    continue;
+
+                int comp;
+                XYZ sharedShift;
+                if (!componentOf.TryGetValue(source.Id, out comp) ||
+                    !shiftByComponent.TryGetValue(comp, out sharedShift))
+                    continue;
+
+                int connCount;
+                List<long> neighbors;
+                GetConnectorEvidence(native, sourceIdValues, out connCount, out neighbors);
+                if (connCount == 0 && AssemblyDestinationLevelService.GetHostedProductionOwner(native) == null)
+                    continue;
+
+                var matching = new List<CandidateCopy>();
+                foreach (CandidateCopy candidate in available)
+                {
+                    long cid = RevitApiCompatibility.GetElementIdValue(candidate.Id);
+                    if (sourceIdValues.Contains(cid) || candidate.Evidence.IsIdentityMarker)
+                        continue;
+                    if (candidate.Evidence.CategoryId != source.CategoryId ||
+                        candidate.Evidence.TypeId != source.TypeId)
+                        continue;
+                    XYZ observed = ComputeRigidFamilyShift(source, candidate.Evidence, expectedShift);
+                    if (observed != null && observed.DistanceTo(sharedShift) <= CoordinateTolerance)
+                        matching.Add(candidate);
+                }
+
+                if (matching.Count == 1)
+                {
+                    optionsBySource[source.Id] = new List<CopyMatchOption>
+                    {
+                        new CopyMatchOption { Candidate = matching[0], Score = sharedShift.GetLength() }
+                    };
+                    nearDrifts[source.Id] = sharedShift;
+                    result.CopyMatchingObservations.Add(
+                        stagePrefix + " NATIVE CONNECTED MEP FITTING DRIFT CANDIDATE | " +
+                        source.Id + " -> " + RevitApiCompatibility.GetElementIdValue(matching[0].Id));
+                }
+            }
+        }
+
+        private static void FilterHostedPipeInsulationOptions(
+            Document document,
+            IReadOnlyList<ElementId> sourceProductionIds,
+            IReadOnlyList<LooseCopyGeometryEvidence> sources,
+            IReadOnlyList<CandidateCopy> available,
+            ISet<long> sourceIdValues,
+            XYZ expectedShift,
+            IReadOnlyDictionary<long, Tuple<long, XYZ>> pipeDriftCandidates,
+            IDictionary<long, XYZ> nearDrifts,
+            IDictionary<long, List<CopyMatchOption>> optionsBySource,
+            string stagePrefix,
+            AssemblyDuplicationDiagnosticResult result)
+        {
+            Dictionary<long, int> componentOf = null;
+            var componentShift = new Dictionary<int, XYZ>();
+            if (nearDrifts.Count > 0)
+            {
+                Dictionary<int, List<long>> unused;
+                BuildSourceMepComponentMap(document, sourceProductionIds, out componentOf, out unused);
+                foreach (KeyValuePair<long, XYZ> entry in nearDrifts)
+                {
+                    int comp;
+                    if (componentOf.TryGetValue(entry.Key, out comp) && !componentShift.ContainsKey(comp))
+                        componentShift[comp] = entry.Value;
+                }
+            }
+
+            foreach (LooseCopyGeometryEvidence source in sources)
+            {
+                var sourceInsulation = document.GetElement(RevitApiCompatibility.CreateElementId(source.Id)) as PipeInsulation;
+                if (sourceInsulation == null)
+                    continue;
+
+                long hostSourceId = RevitApiCompatibility.GetElementIdValue(sourceInsulation.HostElementId);
+                List<CopyMatchOption> hostOptions;
+                if (!optionsBySource.TryGetValue(hostSourceId, out hostOptions) || hostOptions.Count == 0)
+                    continue;
+
+                var validHosts = new HashSet<long>(hostOptions.Select(o => RevitApiCompatibility.GetElementIdValue(o.Candidate.Id)));
+                var exactFiltered = new List<CopyMatchOption>();
+                var translatedMatches = new List<Tuple<CandidateCopy, XYZ>>();
+
+                foreach (CandidateCopy candidate in available)
+                {
+                    long cid = RevitApiCompatibility.GetElementIdValue(candidate.Id);
+                    if (sourceIdValues.Contains(cid) || candidate.Evidence.IsIdentityMarker)
+                        continue;
+                    if (candidate.Evidence.CategoryId != source.CategoryId ||
+                        candidate.Evidence.TypeId != source.TypeId)
+                        continue;
+
+                    var targetInsulation = document.GetElement(candidate.Id) as PipeInsulation;
+                    if (targetInsulation == null)
+                        continue;
+
+                    long actualHost = RevitApiCompatibility.GetElementIdValue(targetInsulation.HostElementId);
+                    if (!validHosts.Contains(actualHost))
+                        continue;
+                    if (Math.Abs(sourceInsulation.Thickness - targetInsulation.Thickness) > CoordinateTolerance)
+                        continue;
+
+                    CopyGeometryComparison exactComp = CompareLooseCopyGeometry(source, candidate.Evidence, expectedShift);
+                    if (exactComp.Accepted)
+                    {
+                        exactFiltered.Add(new CopyMatchOption { Candidate = candidate, Score = exactComp.Score });
+                        continue;
+                    }
+
+                    if (nearDrifts.Count > 0)
+                    {
+                        XYZ shift = ComputeRigidInsulationShift(source, candidate.Evidence, expectedShift);
+                        if (shift == null)
+                            continue;
+
+                        Tuple<long, XYZ> directPipeDrift;
+                        XYZ hostShift = null;
+                        if (pipeDriftCandidates.TryGetValue(hostSourceId, out directPipeDrift) && directPipeDrift.Item1 == actualHost)
+                            hostShift = directPipeDrift.Item2;
+                        else if (componentOf != null && componentOf.ContainsKey(source.Id))
+                            componentShift.TryGetValue(componentOf[source.Id], out hostShift);
+
+                        if (hostShift != null && shift.DistanceTo(hostShift) <= CoordinateTolerance)
+                            translatedMatches.Add(Tuple.Create(candidate, shift));
+                    }
+                }
+
+                List<CopyMatchOption> current = optionsBySource[source.Id];
+                if (current.Count > 0)
+                {
+                    var exactIds = new HashSet<long>(exactFiltered.Select(o => RevitApiCompatibility.GetElementIdValue(o.Candidate.Id)));
+                    optionsBySource[source.Id] = current
+                        .Where(o => exactIds.Contains(RevitApiCompatibility.GetElementIdValue(o.Candidate.Id)))
+                        .ToList();
+                }
+                else if (translatedMatches.Count == 1)
+                {
+                    optionsBySource[source.Id] = new List<CopyMatchOption>
+                    {
+                        new CopyMatchOption
+                        {
+                            Candidate = translatedMatches[0].Item1,
+                            Score = translatedMatches[0].Item2.GetLength()
+                        }
+                    };
+                    result.CopyMatchingObservations.Add(
+                        stagePrefix + " NATIVE INSULATION HOST-COHORT MATCH | " + source.Id +
+                        " -> " + RevitApiCompatibility.GetElementIdValue(translatedMatches[0].Item1.Id));
+                }
+            }
+        }
+
+        private static void RefineTopologyMapping(
+            Document document,
+            IReadOnlyList<LooseCopyGeometryEvidence> sources,
+            IReadOnlyList<CandidateCopy> available,
+            IReadOnlyDictionary<long, List<CopyMatchOption>> optionsBySource,
+            IDictionary<long, CandidateCopy> proposed,
+            string stagePrefix,
+            AssemblyDuplicationDiagnosticResult result)
+        {
+            if (sources.Count == 0 || !optionsBySource.Values.Any(opts => opts.Count > 1))
+                return;
+
+            var sourceIds = sources.Select(s => s.Id).OrderBy(x => x).ToList();
+            var sourceIdSet = new HashSet<long>(sourceIds);
+            var candidateIds = available.Select(c => RevitApiCompatibility.GetElementIdValue(c.Id)).ToList();
+            var candidateIdSet = new HashSet<long>(candidateIds);
+
+            var sGraph = new Dictionary<long, Tuple<int, List<long>>>();
+            var tGraph = new Dictionary<long, Tuple<int, List<long>>>();
+            var sInsulationHosts = new Dictionary<long, long>();
+            var tInsulationHosts = new Dictionary<long, long>();
+
+            foreach (long sid in sourceIds)
+            {
+                Element el = document.GetElement(RevitApiCompatibility.CreateElementId(sid));
+                int count;
+                List<long> neighbors;
+                GetConnectorEvidence(el, sourceIdSet, out count, out neighbors);
+                sGraph[sid] = Tuple.Create(count, neighbors);
+                var ins = el as PipeInsulation;
+                if (ins != null)
+                    sInsulationHosts[sid] = RevitApiCompatibility.GetElementIdValue(ins.HostElementId);
+            }
+
+            foreach (long tid in candidateIds)
+            {
+                Element el = document.GetElement(RevitApiCompatibility.CreateElementId(tid));
+                int count;
+                List<long> neighbors;
+                GetConnectorEvidence(el, candidateIdSet, out count, out neighbors);
+                tGraph[tid] = Tuple.Create(count, neighbors);
+                var ins = el as PipeInsulation;
+                if (ins != null)
+                    tInsulationHosts[tid] = RevitApiCompatibility.GetElementIdValue(ins.HostElementId);
+            }
+
+            Func<IDictionary<long, long>, bool> isValidComplete = mapping =>
+            {
+                foreach (KeyValuePair<long, long> kv in mapping)
+                {
+                    long shost;
+                    if (sInsulationHosts.TryGetValue(kv.Key, out shost) && mapping.ContainsKey(shost))
+                    {
+                        long thost;
+                        if (!tInsulationHosts.TryGetValue(kv.Value, out thost) || thost != mapping[shost])
+                            return false;
+                    }
+                }
+
+                var chosen = new HashSet<long>(mapping.Values);
+                foreach (KeyValuePair<long, long> kv in mapping)
+                {
+                    Tuple<int, List<long>> sg = sGraph[kv.Key];
+                    Tuple<int, List<long>> tg = tGraph[kv.Value];
+                    if (sg.Item1 != tg.Item1)
+                        return false;
+                    List<long> expectedNeighbors = sg.Item2.Select(n => mapping[n]).OrderBy(x => x).ToList();
+                    List<long> actualNeighbors = tg.Item2.Where(chosen.Contains).OrderBy(x => x).ToList();
+                    if (expectedNeighbors.Count != actualNeighbors.Count ||
+                        !expectedNeighbors.SequenceEqual(actualNeighbors))
+                        return false;
+                }
+                return true;
+            };
+
+            var proposedIds = proposed.ToDictionary(kv => kv.Key, kv => RevitApiCompatibility.GetElementIdValue(kv.Value.Id));
+            if (isValidComplete(proposedIds))
+                return;
+
+            var candidateById = available.ToDictionary(c => RevitApiCompatibility.GetElementIdValue(c.Id));
+            var choices = sourceIds.ToDictionary(
+                sid => sid,
+                sid => optionsBySource[sid]
+                    .Select(o => RevitApiCompatibility.GetElementIdValue(o.Candidate.Id))
+                    .Where(tid => sGraph[sid].Item1 == tGraph[tid].Item1)
+                    .OrderBy(tid => tid)
+                    .ToList());
+
+            if (choices.Values.Any(opts => opts.Count == 0))
+                return;
+
+            List<long> order = sourceIds
+                .OrderBy(sid => choices[sid].Count)
+                .ThenByDescending(sid => sGraph[sid].Item2.Count)
+                .ThenBy(sid => sid)
+                .ToList();
+
+            var assignment = new Dictionary<long, long>();
+            var claimed = new HashSet<long>();
+            int visits = 0;
+            const int VisitLimit = 50000;
+            Dictionary<long, long> solved = null;
+
+            Func<int, bool> recurse = null;
+            recurse = index =>
+            {
+                visits++;
+                if (visits > VisitLimit)
+                    return false;
+                if (index == order.Count)
+                {
+                    if (isValidComplete(assignment))
+                    {
+                        solved = new Dictionary<long, long>(assignment);
+                        return true;
+                    }
+                    return false;
+                }
+
+                long sid = order[index];
+                List<long> srcNeighbors = sGraph[sid].Item2;
+                foreach (long tid in choices[sid])
+                {
+                    if (claimed.Contains(tid))
+                        continue;
+
+                    List<long> tgtNeighbors = tGraph[tid].Item2;
+                    bool edgeConflict = false;
+                    foreach (KeyValuePair<long, long> other in assignment)
+                    {
+                        int sc1 = srcNeighbors.Count(n => n == other.Key);
+                        int tc1 = tgtNeighbors.Count(n => n == other.Value);
+                        int sc2 = sGraph[other.Key].Item2.Count(n => n == sid);
+                        int tc2 = tGraph[other.Value].Item2.Count(n => n == tid);
+                        if (sc1 != tc1 || sc2 != tc2)
+                        {
+                            edgeConflict = true;
+                            break;
+                        }
+
+                        long otherShost;
+                        if (sInsulationHosts.TryGetValue(other.Key, out otherShost) && otherShost == sid)
+                        {
+                            long otherThost;
+                            if (!tInsulationHosts.TryGetValue(other.Value, out otherThost) || otherThost != tid)
+                            {
+                                edgeConflict = true;
+                                break;
+                            }
+                        }
+                    }
+
+                    if (edgeConflict)
+                        continue;
+
+                    long shost;
+                    if (sInsulationHosts.TryGetValue(sid, out shost) && assignment.ContainsKey(shost))
+                    {
+                        long thost;
+                        if (!tInsulationHosts.TryGetValue(tid, out thost) || thost != assignment[shost])
+                            continue;
+                    }
+
+                    assignment[sid] = tid;
+                    claimed.Add(tid);
+                    if (recurse(index + 1))
+                        return true;
+                    claimed.Remove(tid);
+                    assignment.Remove(sid);
+                }
+
+                return false;
+            };
+
+            recurse(0);
+            if (solved != null)
+            {
+                foreach (KeyValuePair<long, long> kv in solved)
+                    proposed[kv.Key] = candidateById[kv.Value];
+                result.CopyMatchingObservations.Add(
+                    stagePrefix + " NATIVE COPY TOPOLOGY REFINEMENT | resolved geometry tie using connector graph & host links (" +
+                    visits + " state(s)).");
+            }
+        }
+
+        private static void CorrectConnectedMepDrift(
+            Document document,
+            IReadOnlyList<ElementId> sourceProductionIds,
+            IReadOnlyList<ElementId> copiedProductionIds,
+            IReadOnlyDictionary<long, XYZ> nearDrifts,
+            XYZ expectedTranslation,
+            string stagePrefix,
+            AssemblyDuplicationDiagnosticResult result)
+        {
+            Dictionary<long, int> componentOf;
+            Dictionary<int, List<long>> membersByComponent;
+            BuildSourceMepComponentMap(document, sourceProductionIds, out componentOf, out membersByComponent);
+
+            var mapping = new Dictionary<long, long>();
+            for (int i = 0; i < sourceProductionIds.Count; i++)
+            {
+                mapping[RevitApiCompatibility.GetElementIdValue(sourceProductionIds[i])] =
+                    RevitApiCompatibility.GetElementIdValue(copiedProductionIds[i]);
+            }
+
+            var componentDrifts = new SortedDictionary<int, Tuple<List<long>, XYZ>>();
+            foreach (KeyValuePair<long, XYZ> entry in nearDrifts.OrderBy(k => k.Key))
+            {
+                int comp = componentOf[entry.Key];
+                Tuple<List<long>, XYZ> bucket;
+                if (!componentDrifts.TryGetValue(comp, out bucket))
+                {
+                    componentDrifts[comp] = Tuple.Create(new List<long> { entry.Key }, entry.Value);
+                }
+                else
+                {
+                    if (bucket.Item2.DistanceTo(entry.Value) > CoordinateTolerance)
+                        throw new InvalidOperationException("Native fitting and connected pipe have inconsistent displacement vectors.");
+                    bucket.Item1.Add(entry.Key);
+                }
+            }
+
+            var approaches = new[] { "WHOLE_CONNECTED_DRIFT_COHORT", "PIPE_ANCHORS_THEN_RESIDUAL_FITTINGS" };
+            Exception lastFailure = null;
+            foreach (string approach in approaches)
+            {
+                using (var sub = new SubTransaction(document))
+                {
+                    if (sub.Start() != TransactionStatus.Started)
+                        throw new InvalidOperationException("Native MEP correction subtransaction did not start.");
+
+                    try
+                    {
+                        if (approach == "WHOLE_CONNECTED_DRIFT_COHORT")
+                        {
+                            foreach (KeyValuePair<int, Tuple<List<long>, XYZ>> kv in componentDrifts)
+                                MoveMepRoots(document, mapping, kv.Value.Item1, kv.Value.Item2);
+                        }
+                        else
+                        {
+                            foreach (KeyValuePair<long, XYZ> entry in nearDrifts.OrderBy(k => k.Key))
+                            {
+                                Element src = document.GetElement(RevitApiCompatibility.CreateElementId(entry.Key));
+                                if (src is Pipe)
+                                    MoveMepRoots(document, mapping, new[] { entry.Key }, entry.Value);
+                            }
+
+                            foreach (KeyValuePair<int, Tuple<List<long>, XYZ>> kv in componentDrifts)
+                            {
+                                var residual = new List<Tuple<long, XYZ>>();
+                                foreach (long sid in kv.Value.Item1)
+                                {
+                                    Element src = document.GetElement(RevitApiCompatibility.CreateElementId(sid));
+                                    if (!(src is FamilyInstance))
+                                        continue;
+                                    Element tgt = document.GetElement(RevitApiCompatibility.CreateElementId(mapping[sid]));
+                                    LooseCopyGeometryEvidence sEv = LooseCopyGeometryEvidence.Capture(src);
+                                    LooseCopyGeometryEvidence tEv = LooseCopyGeometryEvidence.Capture(tgt);
+                                    if (CompareLooseCopyGeometry(sEv, tEv, expectedTranslation).Accepted)
+                                        continue;
+                                    XYZ remaining = ComputeRigidFamilyShift(sEv, tEv, expectedTranslation);
+                                    if (remaining == null)
+                                        throw new InvalidOperationException("Residual copied fitting changed shape or rotation: " + sid);
+                                    residual.Add(Tuple.Create(sid, remaining));
+                                }
+
+                                if (residual.Count > 0)
+                                {
+                                    XYZ shared = residual[0].Item2;
+                                    if (residual.Skip(1).Any(item => item.Item2.DistanceTo(shared) > CoordinateTolerance))
+                                        throw new InvalidOperationException("Residual fittings cannot share one verified native move.");
+                                    MoveMepRoots(document, mapping, residual.Select(r => r.Item1), shared);
+                                }
+                            }
+                        }
+
+                        for (int i = 0; i < sourceProductionIds.Count; i++)
+                        {
+                            Element src = document.GetElement(sourceProductionIds[i]);
+                            Element tgt = document.GetElement(copiedProductionIds[i]);
+                            CopyGeometryComparison check = CompareLooseCopyGeometry(
+                                LooseCopyGeometryEvidence.Capture(src),
+                                LooseCopyGeometryEvidence.Capture(tgt),
+                                expectedTranslation);
+                            if (!check.Accepted)
+                                throw new InvalidOperationException("Post-correction exact check failed for " + src.Id + ": " + check.Reason);
+                        }
+
+                        if (sub.Commit() != TransactionStatus.Committed)
+                            throw new InvalidOperationException("Native MEP correction subtransaction did not commit.");
+
+                        result.CopyMatchingObservations.Add(
+                            stagePrefix + " NATIVE MEP COHORT CORRECTION ACCEPTED | " + approach);
+                        return;
+                    }
+                    catch (Exception ex)
+                    {
+                        lastFailure = ex;
+                        if (sub.GetStatus() == TransactionStatus.Started)
+                            sub.RollBack();
+                    }
+                }
+            }
+
+            if (lastFailure != null)
+                throw lastFailure;
+        }
+
+        private static void MoveMepRoots(
+            Document document,
+            IReadOnlyDictionary<long, long> mapping,
+            IEnumerable<long> sourceIds,
+            XYZ drift)
+        {
+            var idList = sourceIds.ToList();
+            var idSet = new HashSet<long>(idList);
+            var targetRoots = new List<ElementId>();
+
+            foreach (long sid in idList.OrderBy(x => x))
+            {
+                Element src = document.GetElement(RevitApiCompatibility.CreateElementId(sid));
+                if (src is PipeInsulation)
+                    continue;
+                Element host = AssemblyDestinationLevelService.GetHostedProductionOwner(src);
+                if (host != null && idSet.Contains(RevitApiCompatibility.GetElementIdValue(host.Id)))
+                    continue;
+                targetRoots.Add(RevitApiCompatibility.CreateElementId(mapping[sid]));
+            }
+
+            if (targetRoots.Count == 0)
+                throw new InvalidOperationException("Connected MEP drift correction has no native movable targets.");
+
+            XYZ correction = new XYZ(-drift.X, -drift.Y, -drift.Z);
+            ElementTransformUtils.MoveElements(document, targetRoots, correction);
+            document.Regenerate();
         }
     }
 }

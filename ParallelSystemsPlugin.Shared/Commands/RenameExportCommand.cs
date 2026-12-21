@@ -37,26 +37,28 @@ namespace ParallelSystemPlugin.Commands
             Document doc = commandData.Application.ActiveUIDocument.Document;
             var uiapp = commandData.Application;
             
-            string path = AppConfig.CurrentConfig.ToolsConfig?.RenamingConfig?.CsvPath ?? "";
+            string configuredPath = AppConfig.CurrentConfig.ToolsConfig?.RenamingConfig?.CsvPath ?? "";
 
-            if (string.IsNullOrEmpty(path))
+            if (string.IsNullOrWhiteSpace(configuredPath))
             {
-                AppDialog.Info(uiapp, "Export", "The CSV path is not defined in the configuration.");
+                AppDialog.Info(uiapp, "Export", "The renaming folder path is not defined in the configuration.");
                 return Result.Succeeded;
             }
 
+            string path = AssemblyCSVHelpers.ResolveProjectCsvPath(doc, configuredPath);
+
             if (File.Exists(path))
             {
-                if(!AppDialog.Confirm(uiapp, "Export", "The CSV file already exists. Do you want to replace it and proceed with the export?"))
+                if (!AppDialog.Confirm(uiapp, "Export", $"The CSV file \"{Path.GetFileName(path)}\" already exists. Do you want to replace it and proceed with the export?"))
                 {
-                    return Result.Succeeded;//
+                    return Result.Succeeded;
                 }
             }
 
             try
             {
                 AssemblyCSVHelpers.Export(doc, path);
-                AppDialog.Info(uiapp, "Export", "The CSV file was successfully exported.");
+                AppDialog.Info(uiapp, "Export", $"The CSV file was successfully exported:\n{path}");
             }
             catch (Exception)
             {

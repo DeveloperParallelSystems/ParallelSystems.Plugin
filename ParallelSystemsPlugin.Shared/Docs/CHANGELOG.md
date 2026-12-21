@@ -1,5 +1,65 @@
 ﻿# Changelog
 
+## 1.19.3 - Duplicate Assemblies Overhaul & Deploy Config Preservation (Internal / Unreleased, 2026-12-20)
+
+- **Duplicate Assemblies UI & Summary:** Rebuilt `DuplicateAssembliesDialog` and added `DuplicateAssembliesSummaryDialog` with active-view assembly group discovery, find/replace naming rules (`AssemblyNameReplacementRule`), destination level selection, optional `Revision` assignment (including `"NO REVISION"` and Per-Sheet numbering fallback), live target preview, progress/cancellation reporting, and downloadable ZIP batch logs (`ExportLogsArchive`).
+- **Duplicate Assemblies Geometry & Placement Engine:** Overhauled `AssemblyGroupPlanningService`, `AssemblyBatchDuplicationService`, `AssemblyDestinationLevelService`, and `AssemblyDuplicationEngine` to execute per-instance isolated transactions, reuse assembly group markers (`PreexistingAssemblyTypeIds`), support `PipeAccessory` and `MechanicalEquipment` elements as well as mixed-source-level datums, fall back through 3-stage rollback-isolated `SubTransaction` copy strategies, and detect/correct MEP placement drift within tolerance.
+- **Duplicate Assemblies Sheets, Views & Annotations:** Updated `AssemblyDocumentationDiscoveryService`, `AssemblyDocumentationValidationService`, and `AssemblyDocumentationDuplicationService` to omit BOM detail groups and lower-right QR `ImageInstance` elements on duplicated sheets, apply optional sheet revisions, copy view names and relative 2D crop/clipping planes (`ApplyRelative2DClippingPlanes`), relocate and sync `OST_Viewers` section markers (`SyncSectionMarkersAndVisibility`), resolve `:0:INSTANCE:` `PlanarFace` and `LinearCurve` references for accurate plan/elevation dimensions, and record recoverable annotation repairs with `SilentFailuresPreprocessor`.
+- **Deploy Config & Log Preservation:** Updated `DeployParallelSystemsPluginToRevit` in `Build/RevitAdapter.Common.targets` to preserve existing `Config\` and `Logs\` directories during local build deployment.
+
+## 1.19.2 - Pipe Weight Parameters, End Prep Blank Handling & Dialog Branding (Internal / Unreleased, 2026-12-17)
+
+- **Elevation Check Default Tolerance:** Updated the default `AcceptedTolerance` in `PipeSlopeConfig`, `Config.GetDefaultConfig()`, and `PipeSlopeCheckCommand` from `0` to `0.01` degrees (also applies when using **Reset to Defaults**).
+- **Pipe Weight Parameters & UI:** Moved **Number of Decimals** to the bottom of **Configurations > Pipe Weight > Map Parameters**, and updated `PipeWeightCommand` to prompt and automatically create/extend missing Text instance parameter bindings on `Pipes` and `Pipe Fittings` (sharing the `MapPipesCommand` preflight and creation flow).
+- **Pipe End Prep Unconnected Handling:** Updated `MapPipesCommand` and `CheckEndPrepMappingCommand` so when **Unconnected** is blank and **Enable Mapping** is unchecked, unconnected pipe ends remain blank (`""`) instead of falling back to `"Unconnected"`.
+- **Dialog Branding:** Applied the Parallel Systems logo (`AppDialog.LoadWindowIcon()`) to `AboutDialog`, `ConfirmApplyRenameSheetDialog`, `ProgressWindow`, and `StartupSplashWindow` so all plugin dialogs display the Parallel Systems icon.
+
+## 1.19.1 - Procurement, Renaming, End Prep UI & Alignment QA (Internal / Unreleased, 2026-12-16)
+
+- **BOM PDF export in Revit 2025 and 2026** — Fixed a false conflict that could block the Assembly Register and other PDF reports when DiRoots ProSheets had already loaded `PdfSharp.dll`. Parallel Systems uses `PdfSharp-gdi.dll` and still checks its own PDF dependencies.
+- **End Prep Check (Default & Unique Colors):** Assigned unique, non-white default colors to End Prep Check filters (`EP-*`), automatically upgraded unassigned white filters, and ensured newly added End Prep rules receive a new non-colliding color. Fixed `Configurations > Save` so newly created filters and their colors persist immediately.
+- **Check End Prep Mapping (New QA Command):** Added **Check End Prep Mapping** under **Tools > End Prep Check**. It compares active-view pipes and matching branch fittings against the current Pipe End Prep Mapping rules (without modifying parameters) and temporarily isolates any misaligned elements in the view.
+- **Pipe End Prep UI:** Moved **Auto Connect End Prep** (`Auto Connect Gap (mm)` and `Enable Auto Connect`) into the **Map Parameters** group in `Configurations > Pipe End Prep` to match the existing parameter layout.
+- **Renaming Folder & Project-Named Export:** Changed `Configurations > Tools > Renaming` from a `.csv` file picker to a folder path picker. **Export CSV** now creates `<ProjectName>.csv` inside that folder; **Import CSV** continues to prompt the user to select the `.csv` file to upload (starting in the configured folder when available).
+- **BOM Pipe Report:** Added the conditional offcut note (`"Please include additional lengths for offcuts when procuring pipe material."`) when any reusable offcut's used length is below the saved **Offcut Threshold (mm)** setting, and aligned `GetPipeDescription` parameter lookup priority (`BOM Description`, `Description BOM`, `Procurement Description`, `Segment Description`, `Description`).
+- **BOM Accessory Report:** Updated `BuildDescription` to return the detail text directly without repeating the family name when the detail already contains the family/identity name.
+- **Label Report:** Made the **Project Phase** column always empty in Excel and left `LabelData.ProjectPhase` empty.
+
+## 1.18.7 - BOM Fitting and Label Report fixes (Internal / Unreleased, 2026-12-14)
+
+- BOM Fitting Report places WELD last in each package or combined list when weld items are included.
+- When site-measured items are excluded, the fitting report shows a bold red warning at the bottom of each Excel worksheet and in the PDF footer.
+- Label Report sorts Mark Item by number, then by letter suffix. Marks such as `1178A` and `1178B` now appear between `1177` and `1181` in Excel and PDF.
+
+## 1.18.6 - Visual Fit-Up Reference Geometry (Internal / Visual UAT accepted; 2026-11-25)
+
+- Integrates the standalone STEP curve representation accepted in the supplied Fusion diagnostic sample.
+- Reuses resolved perpendicular radial shaped-branch connections; dynamically places two or four matching reference curves near the branch saddle and corresponding header footprint. Default length is 20 mm; provisional setback is 1 mm.
+- Validates proposed reference samples against the generated exterior cylindrical faces, converts project coordinates using the existing component-centred STEP origin, and checks the native AP242 units, identity placements and matching cylinder before appending standalone reference geometry to a separate staged copy.
+- Requires matching reference plans for both selected sides of a connection; rejected reference batches retain unmarked solids. Reports actual embedded curve counts and unsupported contexts separately.
+- Keeps welding and marking-disabled output paths, filenames, original solid entities, overwrite protection and temporary model cleanup.
+- The user confirmed the local visual marking implementation is satisfactory. Full cross-version regression testing remains outstanding.
+- Polished the Generate STEP configuration window: removed the explanatory paragraph, matched the rounded outline buttons of the existing custom message dialog, and centered the window on the screen. The CAM/fabrication limitation remains in the export summary and documentation.
+- This is a visual-only proof of concept, not approved for CAM or fabrication. Root Directory.Build.props is not supplied and must be verified locally.
+
+## 1.18.5 - Fit-Up Match Mark Configuration (Internal / Unreleased; partial, 2026-11-25)
+
+- Replaced the Generate STEP output choice with a configuration window showing the actual selection and dynamic file counts.
+- Added optional fit-up match-mark settings for cutting modes: two or four requested references, default four, and a validated positive finite length defaulting to 20 mm.
+- Marking is a visual proof-of-concept configuration only. Standalone reference-curve export is unverified; no marks are generated or embedded. The dialog and result summary explicitly report this limitation.
+- Corrected literal escaped newline sequences in the selection header, dynamic export preview and export result summary; marking geometry remains outstanding.
+- Kept the existing solid generation, assembly folder, naming, overwrite protection, manual welding workflow and cutting cleanup paths unchanged.
+- Local Revit build/export and separate-curve verification remain outstanding. Proposed patch version assumes the supplied x64 build metadata (1.18.4) reflects the current centralized release.
+
+## 1.18.4 - GENERATE STEP Enhancement (retrospective entry)
+
+- Renamed SPOOL STEP to GENERATE STEP.
+- Added welding-only, cutting-only and combined output modes.
+- Added individual rigid pipe and shaped-branch STEP exports using the existing assembly calculation context.
+- Added sequential assembly-based cutting filenames and consolidated files in one assembly folder.
+- Preserved manual single-component export, protected batch output against overwrites, and reported export failures.
+- Version attribution is based on supplied x64 Debug/Release generated assembly metadata; the root version props were not included in this source archive.
+
 ## 1.18.3 - Procurement Report Corrections (2026-11-20)
 
 - Field Material Report includes active-view field material even when the item or its connections are site-measured and Include Site-Measure Items is disabled. Package lookup no longer excludes these items.

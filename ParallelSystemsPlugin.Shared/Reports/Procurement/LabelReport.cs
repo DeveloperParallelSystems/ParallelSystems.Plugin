@@ -46,11 +46,7 @@ namespace ParallelSystemsPlugin.Reports.Procurement
 
             string outPath = Path.Combine(cfg.TargetFolder, "LABEL REPORT.pdf");
 
-            var data = GenerateLabelData(doc, cfg)
-                .OrderBy(x => cfg.GroupByPackage ? x.Package : "", StringComparer.OrdinalIgnoreCase)
-                .ThenBy(x => TryParseInt(x.MarkItem))
-                .ThenBy(x => x.SpoolNumber)
-                .ToList();
+            var data = SortLabels(GenerateLabelData(doc, cfg), cfg.GroupByPackage);
 
             string projectPhases = string.Join(", ", data
                 .Select(x => x.ProjectPhase)
@@ -223,7 +219,7 @@ namespace ParallelSystemsPlugin.Reports.Procurement
                     var values = new List<object>();
                     values.Add(r.ProjectNumber ?? "");
                     values.Add(r.ProjectName ?? "");
-                    values.Add(r.ProjectPhase ?? "");
+                    values.Add("");
                     values.Add(r.SpoolNumber ?? "");
                     values.Add(r.MarkItem ?? "");
                     values.Add(r.MaterialGrade ?? "");
@@ -313,7 +309,6 @@ namespace ParallelSystemsPlugin.Reports.Procurement
 
                 string package = Helpers.Elements
                     .GetStandardProcurementPackageName(doc, assembly);
-                string assemblyProjectPhase = GetAssemblyProjectPhase(doc, assembly);
 
                 foreach (var id in assembly.GetMemberIds())
                 {
@@ -333,11 +328,6 @@ namespace ParallelSystemsPlugin.Reports.Procurement
                     if (string.IsNullOrWhiteSpace(markItem))
                         continue;
 
-                    string projectPhase = GetProjectPhase(element);
-
-                    if (string.IsNullOrWhiteSpace(projectPhase))
-                        projectPhase = assemblyProjectPhase;
-
                     string materialGrade = GetMaterialGradeForLabel(doc, assembly, element);
 
                     if (string.IsNullOrWhiteSpace(materialGrade))
@@ -352,7 +342,7 @@ namespace ParallelSystemsPlugin.Reports.Procurement
                         Package = package,
                         ProjectNumber = cfg.JobNumber,
                         ProjectName = cfg.JobName,
-                        ProjectPhase = projectPhase,
+                        ProjectPhase = "",
                         SpoolNumber = spoolNumber,
                         MarkItem = markItem,
                         PipeEndPrep = pipeEndPrep,
@@ -825,12 +815,29 @@ namespace ParallelSystemsPlugin.Reports.Procurement
             return value;
         }
 
-        private static int TryParseInt(string value)
+        private static List<LabelData> SortLabels(IEnumerable<LabelData> labels, bool groupByPackage)
         {
-            if (int.TryParse(CleanText(value), out int result))
-                return result;
+            return labels
+                .Select(row => new { Row = row, Mark = GetMarkSortKey(row.MarkItem) })
+                .OrderBy(x => groupByPackage ? x.Row.Package : "", StringComparer.OrdinalIgnoreCase)
+                .ThenBy(x => x.Mark.Number)
+                .ThenBy(x => x.Mark.Suffix, StringComparer.OrdinalIgnoreCase)
+                .ThenBy(x => x.Row.SpoolNumber)
+                .Select(x => x.Row)
+                .ToList();
+        }
 
-            return int.MaxValue;
+        private static (long Number, string Suffix) GetMarkSortKey(string value)
+        {
+            string mark = CleanText(value);
+            int end = mark.Length;
+            while (end > 0 && char.IsLetter(mark[end - 1]))
+                end--;
+
+            if (long.TryParse(mark.Substring(0, end), out long number))
+                return (number, mark.Substring(end));
+
+            return (long.MaxValue, "");
         }
 
         private static string CleanText(string value)

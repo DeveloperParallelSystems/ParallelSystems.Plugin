@@ -26,8 +26,9 @@ internal static class FittingReportTests
         Check((string)material.Invoke(null, new object[] { "DUPLEX - SCH80 - Model grade" }) == "DUPLEX - SCH80 - Model grade", "retain full model material specification");
         foreach (bool groupByPackage in new[] { false, true })
         foreach (bool includeWeld in new[] { false, true })
+        foreach (bool includeSiteMeasure in new[] { false, true })
         {
-            AssertWorkbook(groupByPackage, includeWeld);
+            AssertWorkbook(groupByPackage, includeWeld, includeSiteMeasure);
         }
         Console.WriteLine("PASS: Fitting workbooks use four columns, category colours and the weld toggle on all worksheets.");
     }
@@ -97,7 +98,7 @@ internal static class FittingReportTests
         Console.WriteLine("PASS: Fitting placeholder filtering uses its established classification values independently of display descriptions.");
     }
 
-    private static void AssertWorkbook(bool groupByPackage, bool includeWeld)
+    private static void AssertWorkbook(bool groupByPackage, bool includeWeld, bool includeSiteMeasure)
     {
         Type report = typeof(BomFittingReport);
         var mapToBucket = report.GetMethod("MapToBucket", BindingFlags.NonPublic | BindingFlags.Static);
@@ -139,6 +140,7 @@ internal static class FittingReportTests
             {
                 TargetFolder = folder, GroupByPackage = groupByPackage,
                 CreatePackageWorksheets = true, IncludeWeld = includeWeld,
+                IncludeSiteMeasure = includeSiteMeasure,
                 JobNumber = "GBR02590", JobName = "OS1", Date = new DateTime(2026, 11, 12)
             };
             object sections = report.GetMethod("PrepareSections", BindingFlags.NonPublic | BindingFlags.Static)
@@ -164,6 +166,24 @@ internal static class FittingReportTests
                 Check(header.Descendants(Ns + "t").Select(t => t.Value)
                     .SequenceEqual(new[] { "Category", "Qty", "Size", "Description" }), "four-column fitting header");
                 Check(sheet.Descendants(Ns + "col").Count() == 4, "no extra package column");
+                if (includeWeld)
+                {
+                    var bandsInOrder = sheetRows.Select(row => row.Elements(Ns + "c").FirstOrDefault()?.Value)
+                        .Where(value => Categories.Any(category => category.Category == value));
+                    foreach (var group in bandsInOrder.Chunk(Categories.Length))
+                        Check(group.Last() == "WELD", "WELD must finish each fitting list");
+                }
+                const string warning = "NOTE: This report does not include site-measured spools and branches";
+                var notes = sheet.Descendants(Ns + "c").Where(cell => cell.Value == warning).ToArray();
+                Check(notes.Length == (includeSiteMeasure ? 0 : 1), "site measure warning follows the setting");
+                if (!includeSiteMeasure)
+                {
+                    Check(notes.Single().Parent == sheetRows.Last(), "warning ends the worksheet");
+                    var format = styles.Element(Ns + "cellXfs").Elements().ElementAt((int)notes.Single().Attribute("s"));
+                    var font = styles.Element(Ns + "fonts").Elements().ElementAt((int)format.Attribute("fontId"));
+                    Check(font.Element(Ns + "b") != null && (string)font.Element(Ns + "color")?.Attribute("rgb") == "FFB00000",
+                        "site measure warning is bold red");
+                }
                 foreach (var category in Categories)
                 {
                     XElement[] bands = sheetRows.Where(row => row.Descendants(Ns + "t")

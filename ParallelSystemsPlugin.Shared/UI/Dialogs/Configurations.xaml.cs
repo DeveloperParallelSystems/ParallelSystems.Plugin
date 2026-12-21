@@ -192,18 +192,23 @@ namespace ParallelSystemsPlugin.UI.Dialogs
         private void LoadConfigurationData(ApplicationConfig config)
         {
             // ===== Pipe End Prep =====
-            PipeEndPreps = new ObservableCollection<EndPrep>(config.PipeEndPreps ?? new List<EndPrep>());
+            PipeEndPreps = CopyEndPrepRules(config.PipeEndPreps);
             PipeEndPrepGrid.ItemsSource = PipeEndPreps;
 
-            PipeIgnoreComponents = new ObservableCollection<IgnoreComponent>(config.PipeIgnoreComponents ?? new List<IgnoreComponent>());
+            PipeIgnoreComponents = CopyIgnoreRules(config.PipeIgnoreComponents);
             PipeIgnoreComponentsGrid.ItemsSource = PipeIgnoreComponents;
 
             PipeEnd1TextBox.Text = config.PipeMapParameters?.End1 ?? "";
             PipeEnd2TextBox.Text = config.PipeMapParameters?.End2 ?? "";
             PipeEndPrepTextBox.Text = config.PipeMapParameters?.EndPrep ?? "";
+            PipeHeaderNDTextBox.Text = config.PipeMapParameters?.HeaderND ?? "";
 
             PipeUnconnectedTextBox.Text = config.PipeMapParameters?.Unconnected ?? "";
             PipeEnableUnconnectedMappingCheckbox.IsChecked = config.PipeMapParameters?.EnableMapping ?? false;
+
+            var autoConnect = config.AutoConnectEndPrep ?? new AutoConnectEndPrepConfig();
+            AutoConnectEndPrepCheckBox.IsChecked = autoConnect.Enabled;
+            AutoConnectEndPrepThresholdTextBox.Text = autoConnect.ThresholdMillimetres.ToString(CultureInfo.CurrentCulture);
 
             // Changed by Jhay: both DN bands are always populated, including
             // when an older configuration file has no band properties.
@@ -219,10 +224,11 @@ namespace ParallelSystemsPlugin.UI.Dialogs
                     .ToString("0.###", CultureInfo.InvariantCulture);
 
             // ===== Fittings End Prep =====
-            FittingsEndPreps = new ObservableCollection<EndPrep>(config.FittingsEndPreps ?? new List<EndPrep>());
+            EnableLegacyFittingsEndPrepCheckBox.IsChecked = config.EnableLegacyFittingsEndPrep;
+            FittingsEndPreps = CopyEndPrepRules(config.FittingsEndPreps);
             FittingsEndPrepGrid.ItemsSource = FittingsEndPreps;
 
-            FittingsIgnoredComponents = new ObservableCollection<IgnoreComponent>(config.FittingsIgnoreComponents ?? new List<IgnoreComponent>());
+            FittingsIgnoredComponents = CopyIgnoreRules(config.FittingsIgnoreComponents);
             FittingsIgnoredComponentsGrid.ItemsSource = FittingsIgnoredComponents;
 
             FittingsEnd1TextBox.Text = config.FittingsMapParameters?.End1 ?? "";
@@ -233,7 +239,10 @@ namespace ParallelSystemsPlugin.UI.Dialogs
             FittingsUnconnectedTextBox.Text = config.FittingsMapParameters?.Unconnected ?? "";
             FittingsEnableUnconnectedMappingCheckbox.IsChecked = config.FittingsMapParameters?.EnableMapping ?? false;
 
-            AllowedMappingElements = new ObservableCollection<AllowedMapFittingsElement>(config.AllowedMapFittingsElements ?? new List<AllowedMapFittingsElement>());
+            AllowedMappingElements = new ObservableCollection<AllowedMapFittingsElement>(
+                (config.AllowedMapFittingsElements ?? Enumerable.Empty<AllowedMapFittingsElement>())
+                    .Where(rule => rule != null)
+                    .Select(rule => new AllowedMapFittingsElement { NameContains = rule.NameContains }));
             AllowdMapFittingsElementsGrid.ItemsSource = AllowedMappingElements;
 
             // ===== Pipe Weight =====
@@ -283,6 +292,7 @@ namespace ParallelSystemsPlugin.UI.Dialogs
             ChkBomAssemblyRegister.IsChecked = config.Procurement.BomAssemblyRegister;
             ChkBomCutList.IsChecked = config.Procurement.BomCutList;
             ChkBomFittingReport.IsChecked = config.Procurement.BomFittingReport;
+            ChkBomBranchReport.IsChecked = config.Procurement.BomBranchReport;
             ChkIncludeWeld.IsChecked = config.Procurement.IncludeWeld;
             ChkBomLoadingReport.IsChecked = config.Procurement.BomLoadingReport;
             ChkBomPipeReport.IsChecked = config.Procurement.BomPipeReport;
@@ -328,7 +338,8 @@ namespace ParallelSystemsPlugin.UI.Dialogs
             PipeTooLongTextbox.Text = pipeFilterConfig.LongPipeLength.ToString(CultureInfo.InvariantCulture);
             PipeTooShortTextbox.Text = pipeFilterConfig.ShortPipeLength.ToString(CultureInfo.InvariantCulture);
 
-            var endPrepFilters = Helpers.EndPrepFilter.GetFilterConfigurations(PipeEndPreps.Select(x => x.Value).Distinct().ToList());
+            var endPrepFilters = Helpers.EndPrepFilter.GetFilterConfigurations(PipeEndPreps
+                .Select(rule => rule.Value).Where(value => !string.IsNullOrWhiteSpace(value)).Distinct().ToList());
 
             endPrepFilters = Helpers.EndPrepFilter.MatchMethod(endPrepFilters, config.ToolsConfig.EndPrepFilterConfigs);
 
@@ -1150,11 +1161,49 @@ namespace ParallelSystemsPlugin.UI.Dialogs
 
         #region Save / Reset / Cancel
 
+        private static ObservableCollection<EndPrep> CopyEndPrepRules(IEnumerable<EndPrep> rules)
+        {
+            return new ObservableCollection<EndPrep>((rules ?? Enumerable.Empty<EndPrep>())
+                .Where(rule => rule != null)
+                .Select(rule => new EndPrep { NameContains = rule.NameContains, Value = rule.Value }));
+        }
+
+        private static ObservableCollection<IgnoreComponent> CopyIgnoreRules(IEnumerable<IgnoreComponent> rules)
+        {
+            return new ObservableCollection<IgnoreComponent>((rules ?? Enumerable.Empty<IgnoreComponent>())
+                .Where(rule => rule != null)
+                .Select(rule => new IgnoreComponent { NameContains = rule.NameContains }));
+        }
+
+        private void LegacyFittingsEndPrepVisibilityChanged(object sender, RoutedEventArgs e)
+        {
+            FittingsEndPrepTab.Visibility = EnableLegacyFittingsEndPrepCheckBox.IsChecked == true
+                ? Visibility.Visible
+                : Visibility.Collapsed;
+        }
+
         private void Save_Click(object sender, RoutedEventArgs e)
         {
             try
             {
-                var newConfig = new ApplicationConfig();
+                var newConfig = new ApplicationConfig
+                {
+                    EnableLegacyFittingsEndPrep = EnableLegacyFittingsEndPrepCheckBox.IsChecked == true,
+                    EndPrepDefaultsVersion = Configs.AppConfig.CurrentConfig.EndPrepDefaultsVersion
+                };
+
+                bool enableAutoConnect = AutoConnectEndPrepCheckBox.IsChecked == true;
+                bool validGap = double.TryParse(AutoConnectEndPrepThresholdTextBox.Text, NumberStyles.Float,
+                    CultureInfo.CurrentCulture, out double gapMillimetres) &&
+                    AutoConnectEndPrepConfig.IsValidThreshold(gapMillimetres);
+                if (enableAutoConnect && !validGap)
+                    throw new InvalidOperationException("Enter a positive maximum connector gap in millimetres for Auto Connect End Prep.");
+
+                newConfig.AutoConnectEndPrep = new AutoConnectEndPrepConfig
+                {
+                    Enabled = enableAutoConnect,
+                    ThresholdMillimetres = validGap ? gapMillimetres : AutoConnectEndPrepConfig.DefaultThresholdMillimetres
+                };
 
                 // ===== Pipe =====
                 newConfig.PipeMapParameters = new MapParameters
@@ -1163,6 +1212,7 @@ namespace ParallelSystemsPlugin.UI.Dialogs
                     End1 = (PipeEnd1TextBox.Text ?? string.Empty).Trim(),
                     End2 = (PipeEnd2TextBox.Text ?? string.Empty).Trim(),
                     EndPrep = (PipeEndPrepTextBox.Text ?? string.Empty).Trim(),
+                    HeaderND = PipeHeaderNDTextBox.Text.Trim(),
                     Unconnected = (PipeUnconnectedTextBox.Text ?? string.Empty).Trim(),
                     EnableMapping = PipeEnableUnconnectedMappingCheckbox.IsChecked == true
                 };
@@ -1286,6 +1336,7 @@ namespace ParallelSystemsPlugin.UI.Dialogs
                 newConfig.Procurement.BomAssemblyRegister = ChkBomAssemblyRegister.IsChecked == true;
                 newConfig.Procurement.BomCutList = ChkBomCutList.IsChecked == true;
                 newConfig.Procurement.BomFittingReport = ChkBomFittingReport.IsChecked == true;
+                newConfig.Procurement.BomBranchReport = ChkBomBranchReport.IsChecked == true;
                 bool includeWeld = ChkIncludeWeld.IsChecked == true;
                 newConfig.Procurement.IncludeWeld = includeWeld;
                 newConfig.Procurement.IncludeWeldInFittingReport = includeWeld;
@@ -1318,13 +1369,14 @@ namespace ParallelSystemsPlugin.UI.Dialogs
                 newConfig.ToolsConfig.PipeFilterConfig.LongPipeColor = ToRgbColor(LongColor);
                 newConfig.ToolsConfig.PipeFilterConfig.ShortPipeColor = ToRgbColor(ShortColor);
 
-                newConfig.ToolsConfig.EndPrepFilterConfigs = EndPrepFilters.ToList();
+                var endPrepFilters = Helpers.EndPrepFilter.GetFilterConfigurations(newConfig.PipeEndPreps
+                    .Select(rule => rule.Value).Where(value => !string.IsNullOrWhiteSpace(value)).Distinct().ToList());
 
-                var endPrepFilters = Helpers.EndPrepFilter.GetFilterConfigurations(PipeEndPreps.Select(x => x.Value).Distinct().ToList());
+                endPrepFilters = Helpers.EndPrepFilter.MatchMethod(endPrepFilters, EndPrepFilters.ToList());
 
-                endPrepFilters = Helpers.EndPrepFilter.MatchMethod(endPrepFilters, newConfig.ToolsConfig.EndPrepFilterConfigs);
+                newConfig.ToolsConfig.EndPrepFilterConfigs = endPrepFilters ?? new List<EndPrepFilterConfig>();
 
-                EndPrepFilters = new ObservableCollection<EndPrepFilterConfig>(endPrepFilters ?? new List<EndPrepFilterConfig>());
+                EndPrepFilters = new ObservableCollection<EndPrepFilterConfig>(newConfig.ToolsConfig.EndPrepFilterConfigs);
 
                 EndPrepFilterGrid.ItemsSource = EndPrepFilters;
 
@@ -1332,6 +1384,7 @@ namespace ParallelSystemsPlugin.UI.Dialogs
                 newConfig.ToolsConfig.SheetCheckAndBomCheckConfig.ExcludeText = ExcludeText.Text;
 
                 Helpers.Config.Save(newConfig);
+                PropertyMappingMenu.RefreshEndPrepButtons();
 
                 // IMPORTANT:
                 // NO EXPORT HAPPENS HERE.
@@ -1455,12 +1508,23 @@ namespace ParallelSystemsPlugin.UI.Dialogs
         }
         private void BrowseFile_Click(object sender, RoutedEventArgs e)
         {
-            Microsoft.Win32.OpenFileDialog dialog = new Microsoft.Win32.OpenFileDialog();
-            dialog.Filter = "CSV File (*.csv)|*.csv";
-
-            if (dialog.ShowDialog() == true)
+            using (var dlg = new System.Windows.Forms.FolderBrowserDialog())
             {
-                ImportExportCsvPath.Text = dialog.FileName;
+                dlg.Description = "Select Renaming CSV Folder";
+
+                var current = ImportExportCsvPath.Text;
+                if (!string.IsNullOrWhiteSpace(current))
+                {
+                    if (Directory.Exists(current))
+                        dlg.SelectedPath = current;
+                    else if (File.Exists(current))
+                        dlg.SelectedPath = Path.GetDirectoryName(current);
+                }
+
+                if (dlg.ShowDialog() == System.Windows.Forms.DialogResult.OK && !string.IsNullOrWhiteSpace(dlg.SelectedPath))
+                {
+                    ImportExportCsvPath.Text = dlg.SelectedPath;
+                }
             }
         }
         #endregion

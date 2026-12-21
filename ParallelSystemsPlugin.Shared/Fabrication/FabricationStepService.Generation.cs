@@ -18,7 +18,10 @@ namespace ParallelSystemsPlugin.Fabrication
         public static FabricationStepResult Generate(
             UIApplication uiApp,
             FabricationSelection selection,
-            string requestedOutputPath)
+            string requestedOutputPath,
+            ElementId cuttingElementId = null,
+            int visualMarkCount = 0,
+            double visualMarkLengthMm = 0)
         {
             UIDocument uiDoc = uiApp.ActiveUIDocument;
             Document doc = uiDoc.Document;
@@ -264,11 +267,34 @@ namespace ParallelSystemsPlugin.Fabrication
                         selection.FlangeGeometryMode,
                         result.Issues);
 
+            // A cutting file uses the same connection, branch-opening and
+            // flange-fit-up calculations as the complete selected assembly.
+            // Only the requested component is built and exported below.
+            if (cuttingElementId != null)
+            {
+                Element cuttingElement = sourceElements.FirstOrDefault(
+                    x => x.Id.Equals(cuttingElementId));
+                if (GetCuttingComponentType(doc, cuttingElement) == null)
+                {
+                    result.Issues.Add(new FabricationIssue
+                    {
+                        Severity = FabricationIssueSeverity.Blocking,
+                        Message = "The requested cutting component is not an eligible selected pipe or shaped branch."
+                    });
+                    return result;
+                }
+                result.SourceElementCount = 1;
+            }
+
             List<FabricationElementGeometry> generated =
                 new List<FabricationElementGeometry>();
 
             foreach (Element element in sourceElements)
             {
+                if (cuttingElementId != null &&
+                    !element.Id.Equals(cuttingElementId))
+                    continue;
+
                 if (element is Pipe pipe)
                 {
                     FabricationElementGeometry pipeGeometry =
@@ -367,6 +393,16 @@ namespace ParallelSystemsPlugin.Fabrication
 
                 result.Succeeded = false;
                 return result;
+            }
+
+            // Only cutting outputs request visual references. Build against the
+            // original, already generated solids before the temporary origin shift.
+            if (cuttingElementId != null && visualMarkCount != 0)
+            {
+                result.VisualFitUpPlan = PrepareVisualFitUpPlan(cuttingElementId,
+                    generated.Count == 1 ? generated[0] : null,
+                    shapedBranchConnections.Values, selectedSourceIds,
+                    visualMarkCount, visualMarkLengthMm);
             }
 
             string baseName = Path.GetFileNameWithoutExtension(
@@ -487,6 +523,21 @@ namespace ParallelSystemsPlugin.Fabrication
                             result.GeneratedElementCount = 0;
                             result.Succeeded = false;
                             return result;
+                        }
+
+                        if (result.VisualFitUpPlan != null)
+                        {
+                            try
+                            {
+                                foreach (var connection in result.VisualFitUpPlan.Connections)
+                                    foreach (var curve in connection.Curves)
+                                        curve.Center(fabricationProjectCenter);
+                            }
+                            catch (Exception ex)
+                            {
+                                result.VisualFitUpPlan.Connections.Clear();
+                                result.VisualFitUpPlan.Error = "Could not transform visual reference coordinates: " + ex.Message;
+                            }
                         }
 
                         ConfigureFabricationView(
@@ -666,6 +717,13 @@ namespace ParallelSystemsPlugin.Fabrication
 
                     result.StepFilePath = finalStepFilePath;
                     result.Succeeded = true;
+
+                    // Batch cutting exports must not create a permanent
+                    // inspection view or switch the active Revit view.
+                    // The verified file is outside the transaction group;
+                    // the finally block rolls back its temporary model.
+                    if (cuttingElementId != null)
+                        return result;
 
                     string restorationError;
 

@@ -56,6 +56,7 @@ namespace ParallelSystemsPlugin.Commands
                     p.BomAssemblyRegister ||
                     p.BomCutList ||
                     p.BomFittingReport ||
+                    p.BomBranchReport ||
                     p.BomLoadingReport ||
                     p.BomPipeReport ||
                     p.LabelReport ||
@@ -99,6 +100,9 @@ namespace ParallelSystemsPlugin.Commands
 
                 if (p.BomFittingReport)
                     RunBomReport("BOM-FITTING REPORT", () => BomFittingReport.Generate(doc, p), generatedReports, skippedReports);
+
+                if (p.BomBranchReport)
+                    RunBomReport("BOM-BRANCH REPORT", () => BomBranchReport.Generate(doc, p), generatedReports, skippedReports);
 
                 if (p.BomLoadingReport)
                     RunBomReport("BOM-LOADING REPORT", () => BomLoadingReport.Generate(doc, p), generatedReports, skippedReports);

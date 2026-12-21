@@ -9,6 +9,7 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <Reference Include="RevitAPI" HintPath="$(RevitInstallDir)\RevitAPI.dll" Private="false" />
     <AssemblyMetadata Include="RevitInstallDir" Value="$(RevitInstallDir)" />
     <ProjectReference Include="..\ParallelSystemsPlugin.2026\ParallelSystemsPlugin.2026.csproj" />
   </ItemGroup>

@@ -46,7 +46,7 @@ namespace ParallelSystemsPlugin.UI
 
             PushButtonData generateData = Helpers.PushButton.Create(
                 "PS_GenerateFabricationStep",
-                "Spool\nSTEP",
+                "Generate\nSTEP",
                 "ParallelSystemsPlugin.Commands.GenerateFabricationStepCommand");
 
             PushButtonData moduleData = Helpers.PushButton.Create(
@@ -81,7 +81,7 @@ namespace ParallelSystemsPlugin.UI
 
             Helpers.PushButton.ApplySettings(
                 generateButton,
-                "Checks worksharing freshness and ownership, creates temporary hollow fabrication geometry, validates ID/OD/wall thickness, exports a verified STEP, and rolls back the temporary Revit model. Revit 2025 or newer is required.",
+                "Generate a complete welding STEP, individual pipe and shaped-branch cutting STEP files, or both. Preserves fabrication geometry validation and the existing welding inspection view. Revit 2025 or newer is required.",
                 spoolIcon16,
                 spoolIcon32);
 

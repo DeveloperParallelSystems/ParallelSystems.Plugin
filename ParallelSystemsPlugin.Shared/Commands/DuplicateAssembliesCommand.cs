@@ -1,19 +1,18 @@
 using Autodesk.Revit.Attributes;
 using Autodesk.Revit.DB;
 using Autodesk.Revit.UI;
-using Autodesk.Revit.UI.Selection;
 using ParallelSystemPlugin.UI;
 using ParallelSystemsPlugin.AssemblyDuplication;
 using System;
 using System.Collections.Generic;
-using System.Globalization;
 using System.IO;
 using System.Linq;
-using System.Text;
+using System.Windows;
+using System.Windows.Interop;
+using System.Windows.Threading;
 
 namespace ParallelSystemsPlugin.Commands
 {
-    // Created by Jhay: production multi-assembly selection, preview, and atomic execution workflow.
     [Transaction(TransactionMode.Manual)]
     public sealed class DuplicateAssembliesCommand : IExternalCommand
     {
@@ -46,50 +45,78 @@ namespace ParallelSystemsPlugin.Commands
 
             try
             {
-                IReadOnlyList<ElementId> sourceIds = SelectAssemblies(uiDocument, document, uiApp);
-                if (sourceIds == null || sourceIds.Count == 0)
+                IReadOnlyList<AssemblyTypeGroupCandidate> candidates =
+                    AssemblyGroupPlanningService.DiscoverActiveViewGroups(document);
+                if (candidates.Count == 0)
+                {
+                    AppDialog.Warn(
+                        uiApp,
+                        DialogTitle,
+                        "No source assemblies visible in the active model view.");
                     return Result.Cancelled;
+                }
 
-                List<DuplicateAssemblyLevelOption> levels = new FilteredElementCollector(document)
-                    .OfClass(typeof(Level))
-                    .Cast<Level>()
-                    .OrderBy(level => level.ProjectElevation)
-                    .ThenBy(level => level.Name)
-                    .Select(level => new DuplicateAssemblyLevelOption
-                    {
-                        LevelId = level.Id,
-                        DisplayName = level.Name + "  |  Elevation " +
-                            level.ProjectElevation.ToString("G17", CultureInfo.InvariantCulture)
-                    })
-                    .ToList();
+                IReadOnlyList<AssemblyLevelOption> levels =
+                    AssemblyGroupPlanningService.CollectLevels(document);
                 if (levels.Count == 0)
-                    throw new InvalidOperationException("The project contains no destination levels.");
+                {
+                    AppDialog.Warn(uiApp, DialogTitle, "The project contains no destination levels.");
+                    return Result.Cancelled;
+                }
 
-                string assemblyDirectory = Path.GetDirectoryName(typeof(App).Assembly.Location);
+                IReadOnlyList<AssemblyRevisionOption> revisions =
+                    AssemblyGroupPlanningService.CollectRevisionOptions(document);
+
                 var dialog = new DuplicateAssembliesDialog(
                     uiApp.MainWindowHandle,
+                    document,
                     levels,
-                    (destinationLevelId, startingNumber, requestedAnchors) =>
-                        AssemblyBatchPreflightService.CreatePlan(
-                            document,
-                            sourceIds,
-                            destinationLevelId,
-                            startingNumber,
-                            requestedAnchors,
-                            assemblyDirectory));
+                    revisions,
+                    candidates);
+
                 bool confirmed = dialog.ShowDialog() == true;
                 AssemblyBatchPlan confirmedPlan = dialog.ConfirmedPlan;
                 if (!confirmed || confirmedPlan == null)
                     return Result.Cancelled;
 
-                AssemblyBatchResult result = AssemblyBatchDuplicationService.Execute(
-                    document,
-                    confirmedPlan,
-                    assemblyDirectory);
-                ShowResult(uiApp, result);
-                return result.Status == AssemblyBatchStatus.Succeeded
-                    ? Result.Succeeded
-                    : Result.Failed;
+                string assemblyDirectory = Path.GetDirectoryName(typeof(App).Assembly.Location);
+                int totalSteps = Math.Max(
+                    1,
+                    confirmedPlan.Items.Count +
+                    confirmedPlan.Groups.Count(g => g.DocumentationOwnerId.HasValue));
+
+                AssemblyBatchResult result;
+                var progress = new ProgressWindow();
+                try
+                {
+                    if (uiApp.MainWindowHandle != IntPtr.Zero)
+                        new WindowInteropHelper(progress).Owner = uiApp.MainWindowHandle;
+                    progress.WindowStartupLocation = WindowStartupLocation.CenterOwner;
+                    progress.Initialize(totalSteps, "Duplicating Assemblies…", "Preparing group batch…");
+                    progress.Show();
+                    progress.Dispatcher.Invoke(() => { }, DispatcherPriority.Render);
+
+                    result = AssemblyBatchDuplicationService.Execute(
+                        document,
+                        confirmedPlan,
+                        assemblyDirectory,
+                        (current, total, statusText) => progress.Update(current, statusText),
+                        () => progress.IsCanceled);
+                }
+                finally
+                {
+                    try { progress.Close(); } catch { }
+                }
+
+                var summaryDialog = new DuplicateAssembliesSummaryDialog(
+                    uiApp.MainWindowHandle,
+                    result);
+                summaryDialog.ShowDialog();
+
+                return result.Status == AssemblyBatchStatus.Cancelled &&
+                       result.GroupResults.Sum(g => g.CommittedPhysicalQuantity) == 0
+                    ? Result.Cancelled
+                    : Result.Succeeded;
             }
             catch (Autodesk.Revit.Exceptions.OperationCanceledException)
             {
@@ -107,127 +134,6 @@ namespace ParallelSystemsPlugin.Commands
                     MessageDialogIcon.Error);
                 return Result.Failed;
             }
-        }
-
-        private static IReadOnlyList<ElementId> SelectAssemblies(
-            UIDocument uiDocument,
-            Document document,
-            UIApplication uiApp)
-        {
-            ICollection<ElementId> selected = uiDocument.Selection.GetElementIds();
-            if (selected.Count > 0)
-            {
-                // Changed by Jhay: resolve both directly selected assemblies and selected assembly-owned members.
-                IReadOnlyList<ElementId> preselectedAssemblies = DistinctIds(
-                    selected.Select(id => ResolveOwningAssemblyId(document, id))
-                        .Where(id => id != null));
-                if (preselectedAssemblies.Count > 0)
-                    return preselectedAssemblies;
-
-                AppDialog.Warn(
-                    uiApp,
-                    DialogTitle,
-                    "No assemblies found in the current selection.");
-                return Array.Empty<ElementId>();
-            }
-
-            IList<Reference> picked = uiDocument.Selection.PickObjects(
-                ObjectType.Element,
-                new AssemblyInstanceSelectionFilter(),
-                "Select one or more Revit Assembly Instances, then click Finish.");
-            IReadOnlyList<ElementId> pickedAssemblies = DistinctIds(
-                picked.Select(reference => reference.ElementId));
-            if (pickedAssemblies.Count == 0)
-            {
-                AppDialog.Warn(
-                    uiApp,
-                    DialogTitle,
-                    "No assemblies found in the current selection.");
-            }
-            return pickedAssemblies;
-        }
-
-        // Changed by Jhay: ordinary selected components contribute only their valid owning assembly.
-        private static ElementId ResolveOwningAssemblyId(Document document, ElementId selectedId)
-        {
-            Element element = document.GetElement(selectedId);
-            if (element is AssemblyInstance assembly && assembly.IsValidObject)
-                return assembly.Id;
-            if (element == null ||
-                Compatibility.RevitApiCompatibility.IsInvalidElementId(element.AssemblyInstanceId))
-                return null;
-
-            var owner = document.GetElement(element.AssemblyInstanceId) as AssemblyInstance;
-            return owner != null && owner.IsValidObject ? owner.Id : null;
-        }
-
-        private static IReadOnlyList<ElementId> DistinctIds(IEnumerable<ElementId> ids)
-        {
-            return ids
-                .GroupBy(id => Compatibility.RevitApiCompatibility.GetElementIdValue(id))
-                .Select(group => group.First())
-                .OrderBy(id => Compatibility.RevitApiCompatibility.GetElementIdValue(id))
-                .ToList()
-                .AsReadOnly();
-        }
-
-        private static void ShowResult(UIApplication uiApp, AssemblyBatchResult result)
-        {
-            bool succeeded = result.Status == AssemblyBatchStatus.Succeeded;
-            string skipped = result.Plan.SkippedConflictingNames.Count == 0
-                ? "none"
-                : string.Join(", ", result.Plan.SkippedConflictingNames);
-            string assignments = string.Join(
-                ", ",
-                result.Plan.Items.Select(item => item.AssignedNumber.ToString(CultureInfo.InvariantCulture)));
-            string summary = succeeded
-                ? result.Plan.Items.Count + " assemblies duplicated to " +
-                  result.Plan.DestinationLevelName + ". Assigned numbers: " + assignments +
-                  ". Skipped complete-name conflicts: " + skipped +
-                  ". All strict validations passed."
-                : "Zero assemblies were committed. Status: " + result.Status +
-                  ". Failed stage: " + (result.FailedStage ?? "unknown") + ".";
-
-            AppDialog.ShowDetailed(
-                uiApp,
-                DialogTitle,
-                succeeded
-                    ? "Batch assembly duplication completed."
-                    : "Batch assembly duplication did not commit.",
-                summary,
-                BuildDetails(result),
-                succeeded ? MessageDialogIcon.Success : MessageDialogIcon.Warning);
-        }
-
-        private static string BuildDetails(AssemblyBatchResult result)
-        {
-            var text = new StringBuilder();
-            text.AppendLine("Status: " + result.Status);
-            text.AppendLine("Destination: " + result.Plan.DestinationLevelName);
-            text.AppendLine("Failed stage: " + (result.FailedStage ?? "<none>"));
-            text.AppendLine("Failure: " + (result.FailureMessage ?? "<none>"));
-            text.AppendLine();
-            foreach (AssemblyBatchItemResult item in result.Items)
-            {
-                text.AppendLine(
-                    item.PlanItem.SourceAssemblyName + " -> " +
-                    item.PlanItem.TargetAssemblyName + " | " + item.Status +
-                    (string.IsNullOrWhiteSpace(item.FailedStage)
-                        ? string.Empty
-                        : " | " + item.FailedStage));
-            }
-            if (result.RevalidationIssues.Count > 0)
-            {
-                text.AppendLine();
-                text.AppendLine("Revalidation issues:");
-                foreach (AssemblyBatchPreflightIssue issue in result.RevalidationIssues)
-                    text.AppendLine("• " + issue.Message);
-            }
-            text.AppendLine();
-            text.AppendLine(string.IsNullOrWhiteSpace(result.ReportPath)
-                ? "Report: not written"
-                : "Report: " + result.ReportPath);
-            return text.ToString();
         }
     }
 }
