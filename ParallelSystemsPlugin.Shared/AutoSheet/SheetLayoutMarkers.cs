@@ -260,26 +260,34 @@ namespace ParallelSystemsPlugin.AutoSheet
             doc.Regenerate();
         }
 
-        private void MoveHiddenPlanCut(int scale)
+        private void MoveHiddenPlanCut(int scale) => PositionPlanCut(scale, false);
+
+        private HashSet<long> PositionPlanCut(int scale, bool recoverClippedPlan)
         {
             var plan = targets["plan"].View; var left = targets["left"].View;
-            if (!(plan is ViewSection)) return;
+            if (!(plan is ViewSection)) return null;
             var assembly = doc.GetElement(plan.AssociatedAssemblyInstanceId) as AssemblyInstance
                 ?? throw new InvalidOperationException("Plan Detail has no assembly for full-sheet preparation.");
             var points = new List<XYZ>();
+            var members = new HashSet<long>();
             foreach (var id in assembly.GetMemberIds())
             {
                 var e = doc.GetElement(id);
                 if (e?.Category?.CategoryType != CategoryType.Model) continue;
                 var bb = e.get_BoundingBox(null) ?? throw new InvalidOperationException("Assembly member bounds are missing.");
-                points.AddRange(Corners(bb).Select(p => p - left.Origin));
+                points.AddRange(Corners(bb));
+                members.Add(Id(id));
             }
             if (points.Count == 0) throw new InvalidOperationException("Assembly has no measurable geometry.");
-            double bottom = points.Min(p => p.DotProduct(left.UpDirection)), top = points.Max(p => p.DotProduct(left.UpDirection));
-            double x0 = points.Min(p => p.DotProduct(left.RightDirection)), x1 = points.Max(p => p.DotProduct(left.RightDirection));
+            if (recoverClippedPlan && TryRecoverPlanCut(plan, scale, points, members, out var recoveredModels))
+                return recoveredModels;
+
+            var local = points.Select(p => p - left.Origin).ToList();
+            double bottom = local.Min(p => p.DotProduct(left.UpDirection)), top = local.Max(p => p.DotProduct(left.UpDirection));
+            double x0 = local.Min(p => p.DotProduct(left.RightDirection)), x1 = local.Max(p => p.DotProduct(left.RightDirection));
             double vicinity = Math.Max(Mm(500), (top - bottom) * .5);
-            const double offsetMm = 30, toleranceMm = .8;
-            double TargetHeight(int drawingScale) => top + Mm(offsetMm * drawingScale);
+            const double toleranceMm = .8;
+            double TargetHeight(int drawingScale) => top + Mm(PlanCutClearanceMm * drawingScale);
             bool IsAtTargetHeight(double y, int drawingScale) =>
                 Math.Abs(y - TargetHeight(drawingScale)) <= Mm(toleranceMm * drawingScale);
             double target = TargetHeight(scale), tolerance = Mm(toleranceMm * scale);
@@ -318,8 +326,8 @@ namespace ParallelSystemsPlugin.AutoSheet
             var before = Bounds(marker.get_BoundingBox(left), left);
             double y = before?.Y ?? (plan.Origin - left.Origin).DotProduct(left.UpDirection);
             double delta = target - y;
-            double lowestLayoutHeight = top + Mm((offsetMm - toleranceMm) * AutomaticScales.Min());
-            double highestLayoutHeight = top + Mm((offsetMm + toleranceMm) * AutomaticScales.Max());
+            double lowestLayoutHeight = top + Mm((PlanCutClearanceMm - toleranceMm) * AutomaticScales.Min());
+            double highestLayoutHeight = top + Mm((PlanCutClearanceMm + toleranceMm) * AutomaticScales.Max());
             bool atLayoutHeight = Math.Abs(delta) <= tolerance || (y >= lowestLayoutHeight && y <= highestLayoutHeight);
             if (before == null && !atLayoutHeight && (y < bottom - vicinity || y > top + vicinity))
                 throw new InvalidOperationException("Unmeasurable X graphic; Plan Detail origin is outside the assembly neighborhood.");
@@ -340,6 +348,90 @@ namespace ParallelSystemsPlugin.AutoSheet
             ModelBounds(plan, out var nowIds);
             if (!modelIds.IsSubsetOf(nowIds) || !annotationIds.IsSubsetOf(AnnotationIds(plan)))
                 throw new InvalidOperationException("Moving the hidden X cut removed visible Plan Detail content.");
+            return recoverClippedPlan && TryRecoverPlanCut(plan, scale, points, members, out recoveredModels)
+                ? recoveredModels : null;
+        }
+
+        private const double PlanCutClearanceMm = 30;
+
+        private bool TryRecoverPlanCut(View plan, int scale, List<XYZ> points, HashSet<long> members,
+            out HashSet<long> recoveredModels)
+        {
+            recoveredModels = null;
+            var crop = plan.CropBox ?? throw new InvalidOperationException("Plan Detail has no section depth.");
+            var axis = crop.Transform.BasisZ.Normalize();
+            double top = points.Max(p => p.DotProduct(axis)), bottom = points.Min(p => p.DotProduct(axis));
+            double near = CropPlaneHeight(crop, axis, crop.Max.Z), far = CropPlaneHeight(crop, axis, crop.Min.Z);
+            double target = top + Mm(PlanCutClearanceMm * scale);
+            double tolerance = Mm(.1);
+            var clipping = plan.get_Parameter(BuiltInParameter.VIEWER_BOUND_FAR_CLIPPING);
+            bool hasFarClip = clipping != null && clipping.AsInteger() != 0;
+            // Assembly bounds catch partial cuts even when the view collector still returns the same element IDs.
+            bool clipsNear = top > near + tolerance;
+            bool clipsFar = hasFarClip && Math.Max(far, far + target - near) > bottom + tolerance;
+            if (!clipsNear && !clipsFar) return false;
+
+            var front = targets["front"].View;
+            if (Math.Abs(front.UpDirection.Normalize().DotProduct(axis)) < .999)
+                throw new InvalidOperationException("Plan Detail section depth is not aligned with Elevation Front.");
+
+            // An original assembly section marker can be unmeasurable in both elevations when the cut misses the assembly.
+            var marker = doc.GetElement(new ElementId(Id(plan.Id) - 1));
+            var linked = MarkerCategory(marker) ? LinkedView(marker) : ElementId.InvalidElementId;
+            bool originalPair = linked == ElementId.InvalidElementId && MarkerCategory(marker) &&
+                (string.Equals(marker.Name.Trim(), plan.Name.Trim(), StringComparison.OrdinalIgnoreCase) ||
+                 string.Equals(marker.Name.Trim(), "X", StringComparison.OrdinalIgnoreCase));
+            if (linked != plan.Id && !originalPair)
+            {
+                var filter = new ElementMulticategoryFilter(new[] { BuiltInCategory.OST_Viewers,
+                    BuiltInCategory.OST_Sections, BuiltInCategory.OST_ReferenceViewer });
+                var linkedMarkers = new FilteredElementCollector(doc).WherePasses(filter).WhereElementIsNotElementType()
+                    .Where(e => MarkerCategory(e) && LinkedView(e) == plan.Id).Take(2).ToList();
+                if (linkedMarkers.Count != 1)
+                    throw new InvalidOperationException("Cannot uniquely identify the Plan Detail section marker for Elevation Front.");
+                marker = linkedMarkers[0];
+            }
+            if (marker.Pinned) throw new InvalidOperationException("The Plan Detail section marker is pinned.");
+
+            MeasureModelBounds(plan, out var previousModels);
+            var previousAnnotations = AnnotationIds(plan);
+            double delta = target - near;
+            if (Math.Abs(delta) > tolerance)
+            {
+                ElementTransformUtils.MoveElement(doc, marker.Id, axis * delta);
+                doc.Regenerate();
+            }
+            crop = plan.CropBox;
+            double movedFar = CropPlaneHeight(crop, axis, crop.Min.Z);
+            if (hasFarClip && movedFar > bottom - tolerance)
+            {
+                var offset = plan.get_Parameter(BuiltInParameter.VIEWER_BOUND_OFFSET_FAR);
+                double extension = movedFar - bottom + Mm(scale);
+                if (offset == null || offset.IsReadOnly || !offset.Set(offset.AsDouble() + extension))
+                    throw new InvalidOperationException("Plan Detail far clip could not be extended past the assembly.");
+                doc.Regenerate();
+                crop = plan.CropBox;
+            }
+            if (Math.Abs(CropPlaneHeight(crop, axis, crop.Max.Z) - target) > tolerance ||
+                (hasFarClip && CropPlaneHeight(crop, axis, crop.Min.Z) > bottom + tolerance))
+                throw new InvalidOperationException("Moving the Plan Detail marker did not put the assembly within the section depth.");
+
+            ModelBounds(plan, out recoveredModels);
+            if (!recoveredModels.Overlaps(members) || !previousModels.IsSubsetOf(recoveredModels) ||
+                !previousAnnotations.IsSubsetOf(AnnotationIds(plan)))
+                throw new InvalidOperationException("Moving the Plan Detail marker did not restore assembly geometry while preserving visible content.");
+            return true;
+        }
+
+        private static double CropPlaneHeight(BoundingBoxXYZ crop, XYZ axis, double depth) =>
+            crop.Transform.OfPoint(new XYZ(0, 0, depth)).DotProduct(axis);
+
+        private void VerifyRecoveredPlanModels(HashSet<long> recoveredModels)
+        {
+            if (recoveredModels == null) return;
+            ModelBounds(targets["plan"].View, out var visibleModels);
+            if (!recoveredModels.IsSubsetOf(visibleModels))
+                throw new InvalidOperationException("Layout removed restored Plan Detail geometry.");
         }
     }
 }
