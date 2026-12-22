@@ -46,6 +46,8 @@ Use a disposable copy of the restored original sheet
    mirrored, Left is preserved, and source content remains visible. Confirm
    marker heads and crossing tails visually, including any detached 2D grips.
    The crop tails target 16 paper mm past the crossing, with a 15 mm minimum.
+   The vertical tail extends farther as needed to clear the bottom of the Plan
+   Detail title by at least 3 paper mm.
 2. Run again at 1:25; Front must not flip back and marker lengths must not grow.
 3. Switch to 1:20 and back to 1:25; confirm content, tails and paper clearances
    remain valid and the fit uses the prepared marker footprints.
@@ -57,10 +59,11 @@ Use a disposable copy of the restored original sheet
    correction history, crop sizes, scales and viewport locations all roll back.
 7. Test oversized source crops with model and annotation content near the ends;
    shortening must preserve that content and subsequent runs must remain stable.
-8. On a disposable sheet that fits at 1:10 and has no saved scale preference,
-   run **Use 1:100** and confirm all four views use that scale. Repeat the run,
-   then switch to Automatic and confirm it selects 1:10. The hidden X marker
-   should stay hidden and end up 30 paper mm above the assembly.
+8. On a disposable sheet that fits at 1:20, select **1:100** and confirm all
+   four views use that scale. Repeat the run, then switch to **Automatic** and
+   confirm it selects 1:20. Change the sheet number and confirm **Automatic**
+   still selects 1:20. The hidden X marker should stay hidden and end up
+   30 paper mm above the assembly.
 
 The console AutoSheet tests exercise packing and collision detection; they do
 not validate Revit marker graphics or Extensible Storage transaction behavior.
@@ -87,8 +90,9 @@ In Revit, check the following on disposable sheets:
    is untouched. Repeat the repair to confirm already-correct names are accepted.
 2. Record scales, model positions on the sheet, non-Plan title anchors and title
    line lengths beforehand. Verify they are preserved, including when the four
-   views have different scales. Confirm the Plan title sits below the marker
-   tails with the same anchor rule as AutoSheet.
+   views have different scales. Confirm the Plan title stays below the
+   horizontal marker and the vertical tail ends at least 3 paper mm below the
+   title, as in Layout.
 3. Inspect Plan Detail marker gaps/tails and the hidden X in Elevation Left using
    Reveal Hidden Elements. Run again and after save/reopen; correction must not
    mirror Front a second time. As with Layout's default, unrecorded Front markers

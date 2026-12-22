@@ -25,11 +25,19 @@ namespace ParallelSystemsPlugin.AutoSheet
             : base(message, innerException) { }
     }
 
+    internal sealed class AutoSheetCentralModelUnavailableException : InvalidOperationException
+    {
+        internal AutoSheetCentralModelUnavailableException(string transactionName)
+            : base($"{transactionName} failed because Revit could not obtain edit permission. "
+                + "The central model is inaccessible. Restore access to the central model before retrying.") { }
+    }
+
     /// <summary>Native port of Home.dyn's accepted original-marker layout workflow.</summary>
     public sealed partial class SheetLayoutService
     {
-        private static readonly int[] AutomaticScales = { 10, 20, 25, 50, 100 };
-        internal static IReadOnlyList<int> SupportedScales { get; } = Array.AsReadOnly(AutomaticScales);
+        private static readonly int[] AutomaticScales = { 20, 25, 10, 50, 100 };
+        internal static IReadOnlyList<int> SupportedScales { get; } =
+            Array.AsReadOnly(AutomaticScales.OrderBy(scale => scale).ToArray());
 
         private readonly Document doc;
         private ViewSheet sheet;
@@ -75,12 +83,7 @@ namespace ParallelSystemsPlugin.AutoSheet
                 result.Attempts.Add(error.Message);
                 return RepairAfterFailedLayout(activeSheet, result, preview, frontAlreadyMirrored);
             }
-            IEnumerable<int> scales = AutomaticScales;
-            if (requestedScale.HasValue)
-                scales = new[] { requestedScale.Value };
-            // Try the sheet-specific preference from Home.dyn before the other scales.
-            else if (sheet.SheetNumber == "ATSYD3-B310-HL-RR01-TCSF-292")
-                scales = new[] { 25 }.Concat(AutomaticScales.Where(scale => scale != 25));
+            var scales = requestedScale.HasValue ? new[] { requestedScale.Value } : AutomaticScales;
             foreach (int scale in scales)
             foreach (double gap in new[] { 5.0, 3.0, 2.0 })
             {
@@ -92,7 +95,7 @@ namespace ParallelSystemsPlugin.AutoSheet
                     try
                     {
                         HashSet<long> recoveredPlanModels;
-                        using (var transaction = NewTransaction("Prepare section markers at drawing scale"))
+                        using (var transaction = NewTransaction("Prepare section markers at drawing scale", out var preparationFailures))
                         {
                             foreach (var t in targets.Values)
                             {
@@ -107,27 +110,35 @@ namespace ParallelSystemsPlugin.AutoSheet
                             recoveredPlanModels = PositionPlanCut(scale, recoverClippedPlan: true);
                             markers = DiscoverMarkers();
                             PrepareMarkers(scale, frontAlreadyMirrored);
-                            Commit(transaction);
+                            var planPort = targets["plan"].Port;
+                            if (Label(planPort) != null)
+                            {
+                                planPort.LabelLineLength = SharedPlanFrontLineLength(
+                                    ModelOnSheet(targets["plan"]), ModelOnSheet(targets["front"]));
+                                doc.Regenerate();
+                                ExtendVerticalTailBelowPlanTitle();
+                            }
+                            Commit(transaction, preparationFailures);
                         }
                         // Finish the marker/crop transaction before measuring the
                         // view footprints. Revit can settle projections at commit.
-                        using (var transaction = NewTransaction("Fit prepared views to sheet"))
+                        using (var transaction = NewTransaction("Fit prepared views to sheet", out var placementFailures))
                         {
                             doc.Regenerate();
                             VerifyRecoveredPlanModels(recoveredPlanModels);
                             VerifyMarkers(scale);
                             ReanchorTitles();
                             PlaceViews();
-                            Commit(transaction);
+                            Commit(transaction, placementFailures);
                         }
                         // Revit can shift projections when a source crop transaction commits.
-                        using (var transaction = NewTransaction("Settle layout and reserve dimensioning space"))
+                        using (var transaction = NewTransaction("Settle layout and reserve dimensioning space", out var settlingFailures))
                         {
                             doc.Regenerate();
                             ReanchorTitles();
                             PlaceViews();
                             result.LoweredMillimetres = LowerForDimensions();
-                            Commit(transaction);
+                            Commit(transaction, settlingFailures);
                         }
                         ValidateCurrent();
                         VerifyRecoveredPlanModels(recoveredPlanModels);
@@ -145,7 +156,7 @@ namespace ParallelSystemsPlugin.AutoSheet
                     {
                         if (error is AutoSheetRollbackException) throw;
                         RollBackGroup(group, "Layout", error);
-                        if (error is RegenerationFailedException) throw;
+                        if (error is RegenerationFailedException || error is AutoSheetCentralModelUnavailableException) throw;
                         result.Attempts.Add($"1:{scale}, title gap {gap} mm: {error.Message}");
                     }
                 }
@@ -164,7 +175,8 @@ namespace ParallelSystemsPlugin.AutoSheet
                 result.Committed = !preview;
                 return result;
             }
-            catch (Exception error) when (!(error is AutoSheetRollbackException || error is RegenerationFailedException))
+            catch (Exception error) when (!(error is AutoSheetRollbackException || error is RegenerationFailedException
+                || error is AutoSheetCentralModelUnavailableException))
             {
                 throw new InvalidOperationException("Layout could not fit the sheet, and repair at the current scales failed.\n\n"
                     + string.Join("\n", result.Attempts.Distinct()) + "\n\nRepair failed. " + error.Message, error);
@@ -197,13 +209,13 @@ namespace ParallelSystemsPlugin.AutoSheet
                     throw new InvalidOperationException("Revit could not start the repair transaction group.");
                 try
                 {
-                    using (var transaction = NewTransaction("Fix section markers"))
+                    using (var transaction = NewTransaction("Fix section markers", out var markerFailures))
                     {
                         MoveHiddenPlanCut(scales["left"]);
                         PrepareMarkers(scales["plan"], frontAlreadyMirrored);
-                        Commit(transaction);
+                        Commit(transaction, markerFailures);
                     }
-                    using (var transaction = NewTransaction("Fix sheet labels and preserve drawing positions"))
+                    using (var transaction = NewTransaction("Fix sheet labels and preserve drawing positions", out var labelFailures))
                     {
                         doc.Regenerate();
                         var titles = new Dictionary<string, string> { { "plan", "Plan Detail" },
@@ -211,15 +223,21 @@ namespace ParallelSystemsPlugin.AutoSheet
                         foreach (var pair in targets)
                         {
                             var target = pair.Value;
-                            var before = positions[pair.Key];
-                            var after = ModelOnSheet(target);
-                            target.Port.SetBoxCenter(target.Port.GetBoxCenter() + new XYZ(before.X - after.X, before.Y - after.Y, 0));
                             var title = target.View.get_Parameter(BuiltInParameter.VIEW_DESCRIPTION);
                             if (title == null || (title.AsString() != titles[pair.Key] &&
                                 (title.IsReadOnly || !title.Set(titles[pair.Key]))))
                                 throw new InvalidOperationException(target.View.Name + " title on sheet could not be updated.");
                             if (target.View.Name != titles[pair.Key])
                                 target.View.Name = titles[pair.Key];
+                        }
+                        doc.Regenerate();
+                        ExtendVerticalTailBelowPlanTitle();
+                        foreach (var pair in targets)
+                        {
+                            var target = pair.Value;
+                            var before = positions[pair.Key];
+                            var after = ModelOnSheet(target);
+                            target.Port.SetBoxCenter(target.Port.GetBoxCenter() + new XYZ(before.X - after.X, before.Y - after.Y, 0));
                         }
                         doc.Regenerate();
                         // Preserve the other titles' sheet anchors, including any crop-induced shift.
@@ -232,9 +250,10 @@ namespace ParallelSystemsPlugin.AutoSheet
                             pair.Value.Port.LabelOffset = offset + new XYZ(before.X0 - after.X0, before.Y1 - after.Y1, 0);
                         }
                         ReanchorTitles(true);
-                        Commit(transaction);
+                        Commit(transaction, labelFailures);
                     }
                     VerifyMarkers(scales["plan"]);
+                    VerifyPlanTitleTail();
                     foreach (var pair in targets)
                     {
                         EnsureContent(pair.Value.View, modelIds[pair.Key], annotationIds[pair.Key]);
@@ -283,29 +302,47 @@ namespace ParallelSystemsPlugin.AutoSheet
                 throw new AutoSheetRollbackException(message, cause);
         }
 
-        private Transaction NewTransaction(string name)
+        private Transaction NewTransaction(string name, out LayoutFailures failures)
         {
             var t = new Transaction(doc, name);
             t.Start();
-            // Resolve warnings normally, but never leave a pending interactive failure dialog.
-            t.SetFailureHandlingOptions(t.GetFailureHandlingOptions().SetFailuresPreprocessor(new LayoutFailures()).SetClearAfterRollback(true));
+            failures = new LayoutFailures();
+            t.SetFailureHandlingOptions(t.GetFailureHandlingOptions().SetFailuresPreprocessor(failures).SetClearAfterRollback(true));
             return t;
         }
         private sealed class LayoutFailures : IFailuresPreprocessor
         {
+            internal readonly List<string> Errors = new List<string>();
+            internal bool CentralModelUnavailable { get; private set; }
+
             public FailureProcessingResult PreprocessFailures(FailuresAccessor accessor)
             {
                 foreach (var failure in accessor.GetFailureMessages())
                 {
-                    if (failure.GetSeverity() == FailureSeverity.Warning) accessor.DeleteWarning(failure);
-                    else return FailureProcessingResult.ProceedWithRollBack;
+                    if (failure.GetSeverity() == FailureSeverity.Warning)
+                    {
+                        accessor.DeleteWarning(failure);
+                        continue;
+                    }
+
+                    Errors.Add(failure.GetDescriptionText());
+                    CentralModelUnavailable |= failure.GetFailureDefinitionId() == BuiltInFailures.EditingFailures.BorrowElementsAtRisk;
                 }
-                return FailureProcessingResult.Continue;
+
+                return Errors.Count == 0 ? FailureProcessingResult.Continue : FailureProcessingResult.ProceedWithRollBack;
             }
         }
-        private static void Commit(Transaction t)
+        private static void Commit(Transaction t, LayoutFailures failures)
         {
-            if (t.Commit() != TransactionStatus.Committed) throw new InvalidOperationException("Revit rejected the layout transaction.");
+            string name = t.GetName();
+            var status = t.Commit();
+            if (status == TransactionStatus.Committed) return;
+            if (failures.CentralModelUnavailable) throw new AutoSheetCentralModelUnavailableException(name);
+
+            var details = string.Join("\n", failures.Errors.Where(message => !string.IsNullOrWhiteSpace(message)).Distinct());
+            throw new InvalidOperationException(string.IsNullOrEmpty(details)
+                ? $"Revit rejected '{name}' ({status})."
+                : $"Revit rejected '{name}'.\n{details}");
         }
 
         private Dictionary<string, Target> DiscoverTargets(bool allowNumericSuffix = false)
@@ -411,6 +448,7 @@ namespace ParallelSystemsPlugin.AutoSheet
         private static LayoutRect PortBounds(Viewport vp) => OutlineRect(vp.GetBoxOutline())
             ?? throw new InvalidOperationException("Invalid viewport outline.");
         private static LayoutRect Label(Viewport vp) => OutlineRect(vp.GetLabelOutline());
+        private static double LabelLineY(Viewport vp) => PortBounds(vp).Y0 + vp.LabelOffset.Y;
         private static LayoutRect PortFootprint(Viewport vp)
         {
             var label = Label(vp);
@@ -434,9 +472,8 @@ namespace ParallelSystemsPlugin.AutoSheet
             return new LayoutRect(points.Min(p => p.X), points.Min(p => p.Y), points.Max(p => p.X), points.Max(p => p.Y));
         }
         private LayoutRect ModelOnSheet(Target target) => Project(target, ModelBounds(target.View, out _));
-        private LayoutDrawing ReadDrawing(Target target, bool includeTitle = true)
+        private LayoutDrawing ReadDrawing(Target target, LayoutRect model, bool includeTitle = true)
         {
-            var model = ModelOnSheet(target);
             if (!new LayoutRect(model.X, model.Y, model.X, model.Y).Fits(PortBounds(target.Port).Expand(Mm(6))))
                 throw new InvalidOperationException(target.View.Name + " model center projects outside its viewport.");
             var parts = new List<LayoutPart> { new LayoutPart("model", model) };
@@ -457,7 +494,7 @@ namespace ParallelSystemsPlugin.AutoSheet
         }
         private Dictionary<string, LayoutDrawing> Drawings()
         {
-            var drawings = targets.ToDictionary(p => p.Key, p => ReadDrawing(p.Value));
+            var drawings = targets.ToDictionary(p => p.Key, p => ReadDrawing(p.Value, ModelOnSheet(p.Value)));
             // Keep the Plan drawing center as the shared X anchor and retain
             // both views' actual printed bounds for collision checks.
             drawings["front"].X = drawings["plan"].X + FrontOffsetFromPlan();
@@ -526,40 +563,63 @@ namespace ParallelSystemsPlugin.AutoSheet
             return result;
         }
 
+        private static double DefaultTitleLineLength(double width) => Math.Min(Mm(40), Math.Max(Mm(22), width * .45));
+        private static double SharedPlanFrontLineLength(LayoutRect plan, LayoutRect front) =>
+            1.5 * DefaultTitleLineLength(Math.Max(plan.Width, front.Width));
+
         private void ReanchorTitles(bool planOnly = false)
         {
             var titleTargets = targets.Where(p => !planOnly || p.Key == "plan").ToList();
+            var models = titleTargets.ToDictionary(p => p.Key, p => ModelOnSheet(p.Value));
+            if (!planOnly)
+            {
+                double sharedLength = SharedPlanFrontLineLength(models["plan"], models["front"]);
+                foreach (var pair in titleTargets)
+                {
+                    var port = pair.Value.Port;
+                    if (Label(port) == null) continue;
+                    port.LabelOffset = new XYZ(0, -Mm(labelGap), 0);
+                    port.LabelLineLength = pair.Key == "plan" || pair.Key == "front"
+                        ? sharedLength : DefaultTitleLineLength(PortBounds(port).Width) * (pair.Key == "iso" ? 1 : 1.5);
+                }
+            }
+            doc.Regenerate();
+            var labels = titleTargets.ToDictionary(p => p.Key, p => Label(p.Value.Port));
+            var drawings = titleTargets.Where(p => labels[p.Key] != null)
+                .ToDictionary(p => p.Key, p => ReadDrawing(p.Value, models[p.Key], false).Bounds);
+
+            // The solver puts both elevation model centers on the same row.
+            // Pick the lowest line offset from those centers so both titles clear their drawings.
+            double elevationLineOffset = double.PositiveInfinity;
+            foreach (string role in new[] { "front", "left" })
+            {
+                if (!drawings.TryGetValue(role, out var drawing)) continue;
+                double topAboveLine = labels[role].Y1 - LabelLineY(targets[role].Port);
+                double lineOffset = drawing.Y0 - Mm(labelGap) - topAboveLine - models[role].Y;
+                elevationLineOffset = Math.Min(elevationLineOffset, lineOffset);
+            }
+
+            var desired = new Dictionary<string, (double Left, double Top)>();
             foreach (var pair in titleTargets)
             {
                 var t = pair.Value;
-                if (planOnly || Label(t.Port) == null) continue;
-                t.Port.LabelOffset = new XYZ(0, -Mm(labelGap), 0);
-                double defaultLength = Math.Min(Mm(40), Math.Max(Mm(22), PortBounds(t.Port).Width * .45));
-                bool extendTitleLine = pair.Key == "plan" || pair.Key == "front" || pair.Key == "left";
-                t.Port.LabelLineLength = extendTitleLine ? 1.5 * defaultLength : defaultLength;
-            }
-            doc.Regenerate();
-            var desired = new Dictionary<string, double[]>();
-            foreach (var pair in titleTargets)
-            {
-                var t = pair.Value; var label = Label(t.Port);
+                var label = labels[pair.Key];
                 if (label == null) continue;
                 if (label.Height > Mm(45)) throw new InvalidOperationException(t.View.Name + " title height exceeds 45 mm.");
-                var model = ModelOnSheet(t);
-                var drawing = ReadDrawing(t, false).Bounds;
+                var model = models[pair.Key];
+                var drawing = drawings[pair.Key];
                 double left = drawing.X0, top = drawing.Y0 - Mm(labelGap);
                 if (pair.Key == "plan")
                 {
-                    var vertical = markers.Single(m => m.Vertical);
-                    var horizontal = markers.Single(m => !m.Vertical);
-                    double lower = Math.Min(TailExtent(vertical).tail, CutCoordinate(horizontal) - Mm(10 * t.View.Scale));
-                    var geom = ModelBounds(t.View, out _);
-                    var lowerRect = Project(t, new LayoutRect(geom.X0, lower, geom.X1, geom.Y1));
-                    left = model.X0 - Mm(3); top = Math.Min(model.Y0, lowerRect.Y0) - Mm(3);
+                    left = model.X0 - Mm(3);
+                    top = PlanTitleTop(model);
                 }
-                else if (pair.Key == "front") left = ModelOnSheet(targets["plan"]).X0 - Mm(3) + FrontOffsetFromPlan();
-                else if (pair.Key == "left") left = model.X0 - Mm(2);
-                desired.Add(pair.Key, new[] { left, top });
+                else if (pair.Key == "front" || pair.Key == "left")
+                {
+                    left = pair.Key == "front" ? models["plan"].X0 - Mm(3) + FrontOffsetFromPlan() : model.X0 - Mm(2);
+                    top = model.Y + elevationLineOffset + label.Y1 - LabelLineY(t.Port);
+                }
+                desired.Add(pair.Key, (left, top));
                 var offset = t.Port.LabelOffset;
                 t.Port.LabelOffset = new XYZ(offset.X + left - label.X0, offset.Y + top - label.Y1, 0);
             }
@@ -567,7 +627,7 @@ namespace ParallelSystemsPlugin.AutoSheet
             foreach (var goal in desired)
             {
                 var actual = Label(targets[goal.Key].Port);
-                if (actual == null || Math.Abs(actual.X0 - goal.Value[0]) > Mm(1.5) || Math.Abs(actual.Y1 - goal.Value[1]) > Mm(1.5))
+                if (actual == null || Math.Abs(actual.X0 - goal.Value.Left) > Mm(1.5) || Math.Abs(actual.Y1 - goal.Value.Top) > Mm(1.5))
                     throw new InvalidOperationException(goal.Key + " title failed to reach its geometry anchor.");
             }
         }
@@ -591,10 +651,21 @@ namespace ParallelSystemsPlugin.AutoSheet
             if (error != null) throw new InvalidOperationException(error);
             if (Math.Abs(drawing["front"].X - drawing["plan"].X) > Mm(.1))
                 throw new InvalidOperationException("Front and Plan geometry are no longer aligned.");
-            var planTitle = Label(targets["plan"].Port);
-            var frontTitle = Label(targets["front"].Port);
-            if (planTitle != null && frontTitle != null && Math.Abs(frontTitle.X0 - planTitle.X0) > Mm(.1))
-                throw new InvalidOperationException("Elevation Front and Plan Detail titles are no longer aligned.");
+            var planPort = targets["plan"].Port;
+            var frontPort = targets["front"].Port;
+            var leftPort = targets["left"].Port;
+            var planTitle = Label(planPort);
+            var frontTitle = Label(frontPort);
+            if (frontTitle != null && planTitle != null)
+            {
+                if (Math.Abs(frontTitle.X0 - planTitle.X0) > Mm(.1))
+                    throw new InvalidOperationException("Elevation Front and Plan Detail titles are no longer aligned.");
+                if (Math.Abs(frontPort.LabelLineLength - planPort.LabelLineLength) > Mm(.1))
+                    throw new InvalidOperationException("Elevation Front and Plan Detail title lines no longer match in length.");
+            }
+            if (frontTitle != null && Label(leftPort) != null && Math.Abs(LabelLineY(frontPort) - LabelLineY(leftPort)) > Mm(.1))
+                throw new InvalidOperationException("Elevation Front and Elevation Left title lines are no longer aligned.");
+            VerifyPlanTitleTail();
             if (drawing["front"].Y <= drawing["plan"].Y || drawing["left"].Y <= drawing["iso"].Y ||
                 drawing["left"].X <= drawing["front"].X || drawing["iso"].X <= drawing["plan"].X)
                 throw new InvalidOperationException("The required row or column ordering changed.");

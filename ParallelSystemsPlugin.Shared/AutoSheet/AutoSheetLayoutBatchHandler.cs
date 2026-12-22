@@ -128,7 +128,8 @@ namespace ParallelSystemsPlugin.AutoSheet
             catch (Exception error)
             {
                 item.Message = "Failed. " + error.Message;
-                item.MustStop = error is AutoSheetRollbackException || error is Autodesk.Revit.Exceptions.RegenerationFailedException;
+                item.MustStop = error is AutoSheetRollbackException || error is AutoSheetCentralModelUnavailableException
+                    || error is Autodesk.Revit.Exceptions.RegenerationFailedException;
             }
             return item;
         }

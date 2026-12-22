@@ -12,6 +12,7 @@ namespace ParallelSystemsPlugin.AutoSheet
     {
         private const double PlanMarkerTailPastCrossingMm = 16;
         private const double PlanMarkerTailToleranceMm = 1;
+        private const double PlanTitleClearanceMm = 3;
 
         private double CutCoordinate(Marker marker)
         {
@@ -62,11 +63,15 @@ namespace ParallelSystemsPlugin.AutoSheet
             var entity = marker.Element.GetEntity(schema);
             return entity.IsValid() && entity.Get<bool>(schema.GetField("Applied"));
         }
-        private double PlanMarkerEdge(Marker marker)
+        private LayoutRect PlanMarkerBounds(Marker marker)
         {
             var plan = targets["plan"].View;
-            var bounds = Bounds(marker.Element.get_BoundingBox(plan), plan)
+            return Bounds(marker.Element.get_BoundingBox(plan), plan)
                 ?? throw new InvalidOperationException(marker.Source.Name + " has no measurable marker bounds in Plan Detail.");
+        }
+        private double PlanMarkerEdge(Marker marker)
+        {
+            var bounds = PlanMarkerBounds(marker);
             return marker.Vertical ? bounds.X1 : bounds.Y1;
         }
         private void AlignPlanMarker(Marker marker, int scale)
@@ -173,24 +178,72 @@ namespace ParallelSystemsPlugin.AutoSheet
             {
                 var cross = markers.Single(other => other.Vertical != m.Vertical);
                 double goal = CutCoordinate(cross) - Mm(PlanMarkerTailPastCrossingMm * scale);
-                var before = TailExtent(m);
-                double extension = Math.Max(0, before.tail - goal);
-                if (extension <= Mm(PlanMarkerTailToleranceMm * scale)) continue;
-                if (extension > Mm(105 * scale)) throw new InvalidOperationException("Tail extension exceeds 105 paper mm.");
-                ModelBounds(m.Source, out var ids);
-                var annotations = AnnotationIds(m.Source);
-                var box = m.Source.CropBox;
-                if (before.minimumSide) box.Min = new XYZ(box.Min.X - extension, box.Min.Y, box.Min.Z);
-                else box.Max = new XYZ(box.Max.X + extension, box.Max.Y, box.Max.Z);
-                m.Source.CropBox = box; doc.Regenerate();
-                if (Math.Abs(TailExtent(m).head - before.head) > Mm(.1 * scale))
-                    throw new InvalidOperationException("Tail extension moved the opposite section crop endpoint.");
-                EnsureContent(m.Source, ids, annotations);
+                ExtendMarkerTail(m, goal, scale, PlanMarkerTailToleranceMm);
             }
             if (!references.SetEquals(plan.GetReferenceSections().Select(Id)))
                 throw new InvalidOperationException("The original reference section list changed.");
             VerifyMarkers(scale);
         }
+
+        private void ExtendMarkerTail(Marker marker, double goal, int scale, double toleranceMm)
+        {
+            var before = TailExtent(marker);
+            double extension = before.tail - goal;
+            if (extension <= Mm(toleranceMm * scale)) return;
+            if (extension > Mm(105 * scale)) throw new InvalidOperationException("Tail extension exceeds 105 paper mm.");
+            ModelBounds(marker.Source, out var ids);
+            var annotations = AnnotationIds(marker.Source);
+            var box = marker.Source.CropBox;
+            if (before.minimumSide) box.Min = new XYZ(box.Min.X - extension, box.Min.Y, box.Min.Z);
+            else box.Max = new XYZ(box.Max.X + extension, box.Max.Y, box.Max.Z);
+            marker.Source.CropBox = box;
+            doc.Regenerate();
+            if (Math.Abs(TailExtent(marker).head - before.head) > Mm(.1 * scale))
+                throw new InvalidOperationException("Tail extension moved the opposite section crop endpoint.");
+            EnsureContent(marker.Source, ids, annotations);
+        }
+
+        private double PlanCoordinateOnSheet(double y)
+        {
+            var plan = targets["plan"];
+            return ModelToSheet(plan).OfPoint(plan.View.Origin + plan.View.UpDirection * y).Y;
+        }
+
+        private double PlanTitleTop(LayoutRect model)
+        {
+            var horizontal = markers.Single(m => !m.Vertical);
+            var markerBounds = Project(targets["plan"], PlanMarkerBounds(horizontal));
+            // Base the title on the horizontal marker so extending the vertical tail leaves it in place.
+            double crossingTail = PlanCoordinateOnSheet(CutCoordinate(horizontal)) - Mm(PlanMarkerTailPastCrossingMm);
+            double contentBottom = Math.Min(model.Y0, markerBounds.Y0);
+            double minimumGap = Mm(PlanTitleClearanceMm);
+            double originalGap = Math.Max(0, contentBottom - crossingTail) + minimumGap;
+            return contentBottom - Math.Max(minimumGap, originalGap / 2);
+        }
+
+        private void ExtendVerticalTailBelowPlanTitle()
+        {
+            var plan = targets["plan"];
+            var title = Label(plan.Port);
+            if (title == null) return;
+            var marker = markers.Single(m => m.Vertical);
+            double tail = TailExtent(marker).tail;
+            double lowestAllowed = PlanTitleTop(ModelOnSheet(plan)) - title.Height - Mm(PlanTitleClearanceMm);
+            double shortfall = PlanCoordinateOnSheet(tail) - lowestAllowed;
+            if (shortfall <= 1e-7) return;
+            int scale = plan.View.Scale;
+            ExtendMarkerTail(marker, tail - (shortfall + Mm(.1)) * scale, scale, 0);
+        }
+
+        private void VerifyPlanTitleTail()
+        {
+            var title = Label(targets["plan"].Port);
+            if (title == null) return;
+            var marker = markers.Single(m => m.Vertical);
+            if (PlanCoordinateOnSheet(TailExtent(marker).tail) > title.Y0 - Mm(PlanTitleClearanceMm) + 1e-7)
+                throw new InvalidOperationException($"The vertical section tail must extend at least {PlanTitleClearanceMm} paper mm below the Plan Detail title.");
+        }
+
         private void VerifyMarkers(int scale)
         {
             if (!FrontCorrectionApplied(markers.Single(m => !m.Vertical)))
