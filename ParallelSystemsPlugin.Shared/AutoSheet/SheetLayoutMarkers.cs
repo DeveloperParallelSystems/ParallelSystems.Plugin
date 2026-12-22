@@ -251,7 +251,7 @@ namespace ParallelSystemsPlugin.AutoSheet
                         throw new InvalidOperationException("Revit ignored crop trim.");
                     if (sub.Commit() != TransactionStatus.Committed) throw new InvalidOperationException("Crop trim did not commit.");
                 }
-                catch
+                catch (Exception error) when (!(error is Autodesk.Revit.Exceptions.RegenerationFailedException))
                 {
                     // Optional source crop shortening must never remove source content.
                     if (sub.GetStatus() == TransactionStatus.Started && sub.RollBack() != TransactionStatus.RolledBack) throw;

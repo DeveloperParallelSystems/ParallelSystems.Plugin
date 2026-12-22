@@ -2,16 +2,19 @@ using Autodesk.Revit.DB;
 using Autodesk.Revit.UI;
 using System;
 using System.Collections.Generic;
-using System.Collections.ObjectModel;
 using System.ComponentModel;
 using System.Linq;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Data;
 using System.Windows.Media;
+using System.Windows.Threading;
+using AutomationProperties = System.Windows.Automation.AutomationProperties;
 using WpfBinding = System.Windows.Data.Binding;
 using WpfColor = System.Windows.Media.Color;
 using WpfTextBox = System.Windows.Controls.TextBox;
+using WpfToggleButton = System.Windows.Controls.Primitives.ToggleButton;
 
 namespace ParallelSystemsPlugin.AutoSheet
 {
@@ -86,15 +89,23 @@ namespace ParallelSystemsPlugin.AutoSheet
     {
         private readonly AutoSheetLayoutBatchHandler _handler;
         private readonly ExternalEvent _externalEvent;
-        private readonly ObservableCollection<AutoSheetSheetRow> _rows =
-            new ObservableCollection<AutoSheetSheetRow>();
+        private readonly List<AutoSheetSheetRow> _rows = new List<AutoSheetSheetRow>();
         private readonly ICollectionView _rowsView;
+        private readonly HashSet<CheckBox> _groupCheckBoxes = new HashSet<CheckBox>();
+        private readonly DockPanel _sheetControls;
         private readonly TextBlock _status;
         private readonly TextBlock _emptyMessage;
-        private readonly Button _layoutButton;
-        private readonly Button _fixButton;
+        private readonly TextBlock _selectedCount;
+        private readonly CheckBox _selectInView;
+        private readonly CheckBox _stopOnError;
+        private readonly WpfTextBox _logs;
+#if REVIT2024_OR_GREATER
+        private readonly AutoSheetScalePicker _scalePicker;
+#endif
         private Document _document;
         private string _searchText = string.Empty;
+        private bool _updatingSelection;
+        private bool _batchRunning;
 
         internal AutoSheetListPane(
             AutoSheetLayoutBatchHandler handler,
@@ -102,6 +113,7 @@ namespace ParallelSystemsPlugin.AutoSheet
         {
             _handler = handler;
             _externalEvent = externalEvent;
+            _handler.ItemProcessed += OnItemProcessed;
             _handler.Completed += OnBatchCompleted;
             _rowsView = CollectionViewSource.GetDefaultView(_rows);
             _rowsView.Filter = MatchesSearch;
@@ -117,15 +129,8 @@ namespace ParallelSystemsPlugin.AutoSheet
             Background = surface;
             Foreground = textColor;
 
-            var header = new StackPanel { Margin = new Thickness(0, 0, 0, 10) };
-            header.Children.Add(new TextBlock
-            {
-                Text = "Autosheets",
-                FontSize = 18,
-                FontWeight = FontWeights.SemiBold,
-                Foreground = textColor,
-                Margin = new Thickness(0, 0, 0, 8)
-            });
+            _sheetControls = new DockPanel { Margin = new Thickness(8), LastChildFill = true };
+            var header = new StackPanel { Margin = new Thickness(0, 0, 0, 8) };
 
             var searchLabel = new TextBlock
             {
@@ -144,8 +149,7 @@ namespace ParallelSystemsPlugin.AutoSheet
             searchBox.TextChanged += (sender, args) =>
             {
                 _searchText = searchBox.Text.Trim();
-                _rowsView.Refresh();
-                UpdateEmptyMessage();
+                RefreshRowsView();
             };
             header.Children.Add(searchBox);
 
@@ -160,11 +164,48 @@ namespace ParallelSystemsPlugin.AutoSheet
             };
             refreshButton.Click += (sender, args) => Refresh(_document);
             header.Children.Add(refreshButton);
+            var groupOptions = new WrapPanel { Margin = new Thickness(6, 2, 6, 4) };
+            var none = new RadioButton { Content = "None", Margin = new Thickness(0, 0, 12, 0) };
+            var area = new RadioButton { Content = "Area", IsChecked = true, Margin = new Thickness(0, 0, 12, 0) };
+            var zone = new RadioButton { Content = "Zone" };
+            none.Checked += (sender, args) => GroupBy(null);
+            area.Checked += (sender, args) => GroupBy(nameof(AutoSheetSheetRow.AreaGroup));
+            zone.Checked += (sender, args) => GroupBy(nameof(AutoSheetSheetRow.ZoneGroup));
+            groupOptions.Children.Add(none);
+            groupOptions.Children.Add(area);
+            groupOptions.Children.Add(zone);
+            header.Children.Add(new GroupBox
+            {
+                Header = "Group By",
+                Content = groupOptions,
+                Margin = new Thickness(0, 8, 0, 0)
+            });
             DockPanel.SetDock(header, Dock.Top);
-            root.Children.Add(header);
+            _sheetControls.Children.Add(header);
 
             var footer = new StackPanel { Margin = new Thickness(0, 10, 0, 0) };
-            _layoutButton = new Button
+            var selectionBar = new DockPanel { Margin = new Thickness(0, 0, 0, 8) };
+            var clearSelection = new Button { Content = "Unselect All", Padding = new Thickness(8, 3, 8, 3) };
+            clearSelection.Click += (sender, args) => SetSelection(_rows, false);
+            DockPanel.SetDock(clearSelection, Dock.Right);
+            selectionBar.Children.Add(clearSelection);
+            _selectedCount = new TextBlock { VerticalAlignment = VerticalAlignment.Center };
+            selectionBar.Children.Add(_selectedCount);
+            footer.Children.Add(selectionBar);
+#if REVIT2024_OR_GREATER
+            var scaleRow = new DockPanel { Margin = new Thickness(0, 0, 0, 8) };
+            _scalePicker = new AutoSheetScalePicker();
+            scaleRow.Children.Add(new System.Windows.Controls.Label
+            {
+                Content = "Drawing scale", Target = _scalePicker, Padding = new Thickness(0, 3, 8, 3)
+            });
+            scaleRow.Children.Add(_scalePicker);
+            footer.Children.Add(scaleRow);
+#endif
+            _stopOnError = new CheckBox { Content = "Stop on Error", Margin = new Thickness(0, 0, 0, 6) };
+            footer.Children.Add(_stopOnError);
+
+            var layoutButton = new Button
             {
                 Content = "Layout Sheets",
                 HorizontalAlignment = HorizontalAlignment.Stretch,
@@ -174,9 +215,9 @@ namespace ParallelSystemsPlugin.AutoSheet
                 Background = new SolidColorBrush(WpfColor.FromRgb(35, 105, 150)),
                 BorderBrush = new SolidColorBrush(WpfColor.FromRgb(28, 85, 122))
             };
-            _layoutButton.Click += OnLayoutSheetsClick;
-            footer.Children.Add(_layoutButton);
-            _fixButton = new Button
+            layoutButton.Click += (sender, args) => QueueBatch(false);
+            footer.Children.Add(layoutButton);
+            var fixButton = new Button
             {
                 Content = "Fix Markers and Labels",
                 HorizontalAlignment = HorizontalAlignment.Stretch,
@@ -185,8 +226,11 @@ namespace ParallelSystemsPlugin.AutoSheet
                 Foreground = textColor,
                 Background = Brushes.White
             };
-            _fixButton.Click += (sender, args) => QueueBatch(true);
-            footer.Children.Add(_fixButton);
+            fixButton.Click += (sender, args) => QueueBatch(true);
+            footer.Children.Add(fixButton);
+            DockPanel.SetDock(footer, Dock.Bottom);
+            _sheetControls.Children.Add(footer);
+
             _status = new TextBlock
             {
                 Text = "Open a project to view assembly sheets.",
@@ -194,19 +238,28 @@ namespace ParallelSystemsPlugin.AutoSheet
                 Margin = new Thickness(0, 8, 0, 0),
                 Foreground = new SolidColorBrush(WpfColor.FromRgb(75, 85, 95))
             };
-            footer.Children.Add(_status);
-            DockPanel.SetDock(footer, Dock.Bottom);
-            root.Children.Add(footer);
+            DockPanel.SetDock(_status, Dock.Bottom);
+            root.Children.Add(_status);
 
-            var list = new ListBox
+            _selectInView = new CheckBox { Content = "Name", VerticalContentAlignment = VerticalAlignment.Center };
+            AutomationProperties.SetName(_selectInView, "Select all sheets in view");
+            _selectInView.ToolTip = "Select all sheets in view";
+            _selectInView.Click += (sender, args) => ToggleSelection(_rowsView.Cast<AutoSheetSheetRow>());
+            var columns = new GridView();
+            columns.Columns.Add(new GridViewColumn { Header = _selectInView, Width = 235, CellTemplate = CreateNameTemplate() });
+            columns.Columns.Add(new GridViewColumn { Header = "Area", Width = 76, DisplayMemberBinding = new WpfBinding(nameof(AutoSheetSheetRow.Area)) });
+            columns.Columns.Add(new GridViewColumn { Header = "Zone", Width = 76, DisplayMemberBinding = new WpfBinding(nameof(AutoSheetSheetRow.Zone)) });
+            var list = new ListView
             {
                 ItemsSource = _rowsView,
                 BorderThickness = new Thickness(1),
                 BorderBrush = new SolidColorBrush(WpfColor.FromRgb(210, 218, 225)),
                 Background = Brushes.White,
                 Foreground = textColor,
-                ItemTemplate = CreateRowTemplate(textColor)
+                View = columns
             };
+            list.GroupStyle.Add(new GroupStyle { HeaderTemplate = CreateGroupHeaderTemplate() });
+            VirtualizingPanel.SetIsVirtualizingWhenGrouping(list, true);
 
             _emptyMessage = new TextBlock
             {
@@ -221,20 +274,35 @@ namespace ParallelSystemsPlugin.AutoSheet
             var listArea = new System.Windows.Controls.Grid();
             listArea.Children.Add(list);
             listArea.Children.Add(_emptyMessage);
-            root.Children.Add(listArea);
-            UpdateEmptyMessage();
+            _sheetControls.Children.Add(listArea);
+
+            _logs = new WpfTextBox
+            {
+                IsReadOnly = true,
+                TextWrapping = TextWrapping.Wrap,
+                VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+                Padding = new Thickness(8)
+            };
+            AutomationProperties.SetName(_logs, "Batch logs");
+            var tabs = new TabControl();
+            tabs.Items.Add(new TabItem { Header = "Sheets", Content = _sheetControls });
+            tabs.Items.Add(new TabItem { Header = "Logs", Content = _logs });
+            root.Children.Add(tabs);
+            GroupBy(nameof(AutoSheetSheetRow.AreaGroup));
             Content = root;
         }
 
         internal void Refresh(Document document)
         {
-            var previousSelection = new HashSet<ElementId>(
-                _rows.Where(row => row.IsSelected).Select(row => row.Id));
+            var previousSelection = new HashSet<ElementId>();
+            if (IsSameDocument(document))
+                previousSelection.UnionWith(_rows.Where(row => row.IsSelected).Select(row => row.Id));
             _document = document;
-            _rows.Clear();
-            if (document == null || !document.IsValidObject)
+            ClearRows();
+            if (document == null || !document.IsValidObject || document.IsFamilyDocument)
             {
-                _status.Text = "Open a project to view assembly sheets.";
+                RefreshRowsView();
+                if (!_batchRunning) _status.Text = "Open a project to view assembly sheets.";
                 return;
             }
 
@@ -243,64 +311,105 @@ namespace ParallelSystemsPlugin.AutoSheet
                 var sheets = new FilteredElementCollector(document)
                     .OfClass(typeof(ViewSheet))
                     .Cast<ViewSheet>()
-                    .Where(sheet => !sheet.IsPlaceholder && IsAssemblySheet(document, sheet))
+                    .Where(sheet => !sheet.IsPlaceholder)
                     .OrderBy(sheet => sheet.SheetNumber, StringComparer.OrdinalIgnoreCase)
                     .ThenBy(sheet => sheet.Name, StringComparer.OrdinalIgnoreCase);
 
                 foreach (ViewSheet sheet in sheets)
                 {
-                    _rows.Add(new AutoSheetSheetRow(
-                        sheet.Id,
-                        sheet.SheetNumber,
-                        sheet.Name,
-                        previousSelection.Contains(sheet.Id)));
+                    var (isAssemblySheet, assembly) = GetSheetAssembly(document, sheet);
+                    if (!isAssemblySheet) continue;
+
+                    var assemblyType = assembly == null ? null : document.GetElement(assembly.GetTypeId()) as AssemblyType;
+                    var row = new AutoSheetSheetRow(sheet.Id, sheet.SheetNumber, sheet.Name,
+                        ReadAssemblyField(assembly, assemblyType, "Vic_Area_PT"),
+                        ReadAssemblyField(assembly, assemblyType, "Vic_Zone"),
+                        previousSelection.Contains(sheet.Id));
+                    row.PropertyChanged += OnRowSelectionChanged;
+                    _rows.Add(row);
                 }
 
-                _rowsView.Refresh();
-                UpdateEmptyMessage();
-                _status.Text = _rows.Count == 0
-                    ? "No assembly sheets were found in this project."
-                    : $"{_rows.Count} assembly sheet(s). Select sheets, then choose Layout Sheets or Fix Markers and Labels.";
+                RefreshRowsView();
+                if (!_batchRunning) _status.Text = _rows.Count == 0 ? "No assembly sheets found." : "Ready.";
             }
             catch (Exception error)
             {
-                _rows.Clear();
-                UpdateEmptyMessage();
-                _status.Text = "Could not load assembly sheets: " + error.Message;
+                ClearRows();
+                RefreshRowsView();
+                if (!_batchRunning) _status.Text = "Could not load assembly sheets. " + error.Message;
             }
         }
 
-        private void UpdateEmptyMessage()
+        private static string ReadAssemblyField(AssemblyInstance assembly, AssemblyType assemblyType, string name)
         {
-            if (_emptyMessage == null)
-                return;
+            string value = Helpers.Elements.GetStringParam(assembly, name).Trim();
+            return value.Length > 0 ? value : Helpers.Elements.GetStringParam(assemblyType, name).Trim();
+        }
+
+        private void ClearRows()
+        {
+            foreach (var row in _rows) row.PropertyChanged -= OnRowSelectionChanged;
+            _rows.Clear();
+        }
+
+        private void RefreshRowsView()
+        {
+            _rowsView.Refresh();
+            UpdateListState();
+        }
+
+        private void GroupBy(string propertyName)
+        {
+            using (_rowsView.DeferRefresh())
+            {
+                _rowsView.GroupDescriptions.Clear();
+                if (propertyName != null)
+                {
+                    _rowsView.GroupDescriptions.Add(new PropertyGroupDescription(propertyName)
+                    {
+                        StringComparison = StringComparison.OrdinalIgnoreCase
+                    });
+                }
+            }
+            UpdateListState();
+        }
+
+        private void UpdateListState()
+        {
             _emptyMessage.Text = _rows.Count == 0
                 ? "No assembly sheets found."
                 : "No sheets match your search.";
             _emptyMessage.Visibility = _rowsView.IsEmpty
                 ? System.Windows.Visibility.Visible
                 : System.Windows.Visibility.Collapsed;
+            UpdateSelection();
         }
 
         internal void RefreshForActiveDocumentChange(Document document)
         {
-            if (document != null && document.IsValidObject &&
-                _document != null && _document.IsValidObject &&
-                _document.Equals(document))
-                return;
-
-            Refresh(document);
+            if (!IsSameDocument(document)) Refresh(document);
         }
 
-        private static bool IsAssemblySheet(Document document, ViewSheet sheet)
+        private bool IsSameDocument(Document document) => document != null && document.IsValidObject &&
+            _document != null && _document.IsValidObject && _document.Equals(document);
+
+        private static (bool IsAssemblySheet, AssemblyInstance Assembly) GetSheetAssembly(Document document, ViewSheet sheet)
         {
             if (sheet.AssociatedAssemblyInstanceId != ElementId.InvalidElementId)
-                return true;
+                return (true, document.GetElement(sheet.AssociatedAssemblyInstanceId) as AssemblyInstance);
 
-            return sheet.GetAllPlacedViews()
+            var assemblyIds = sheet.GetAllPlacedViews()
                 .Select(document.GetElement)
                 .OfType<View>()
-                .Any(view => view.AssociatedAssemblyInstanceId != ElementId.InvalidElementId);
+                .Select(view => view.AssociatedAssemblyInstanceId)
+                .Where(id => id != ElementId.InvalidElementId)
+                .Distinct()
+                .Take(2)
+                .ToArray();
+
+            // A sheet with views from multiple assemblies has no single source for grouping values.
+            var assembly = assemblyIds.Length == 1 ? document.GetElement(assemblyIds[0]) as AssemblyInstance : null;
+            return (assemblyIds.Length > 0, assembly);
         }
 
         private bool MatchesSearch(object item)
@@ -314,48 +423,131 @@ namespace ParallelSystemsPlugin.AutoSheet
                  row.Name.IndexOf(_searchText, StringComparison.OrdinalIgnoreCase) >= 0);
         }
 
-        private static DataTemplate CreateRowTemplate(Brush foreground)
+        private static DataTemplate CreateNameTemplate()
         {
             var checkBox = new FrameworkElementFactory(typeof(CheckBox));
-            checkBox.SetBinding(ContentControl.ContentProperty,
-                new WpfBinding(nameof(AutoSheetSheetRow.DisplayText)));
-            checkBox.SetBinding(System.Windows.Controls.Primitives.ToggleButton.IsCheckedProperty,
+            checkBox.SetBinding(ContentControl.ContentProperty, new WpfBinding(nameof(AutoSheetSheetRow.DisplayText)));
+            checkBox.SetBinding(FrameworkElement.ToolTipProperty, new WpfBinding(nameof(AutoSheetSheetRow.DisplayText)));
+            checkBox.SetBinding(WpfToggleButton.IsCheckedProperty,
                 new WpfBinding(nameof(AutoSheetSheetRow.IsSelected))
                 {
                     Mode = BindingMode.TwoWay,
                     UpdateSourceTrigger = UpdateSourceTrigger.PropertyChanged
                 });
-            checkBox.SetValue(FrameworkElement.MarginProperty, new Thickness(4, 6, 4, 6));
-            checkBox.SetValue(FrameworkElement.HorizontalAlignmentProperty, HorizontalAlignment.Stretch);
-                checkBox.SetValue(System.Windows.Controls.Control.ForegroundProperty, foreground);
-                return new DataTemplate { VisualTree = checkBox };
+            checkBox.SetValue(FrameworkElement.MarginProperty, new Thickness(0, 3, 0, 3));
+            return new DataTemplate { VisualTree = checkBox };
         }
 
-        private void OnLayoutSheetsClick(object sender, RoutedEventArgs args)
+        private DataTemplate CreateGroupHeaderTemplate()
         {
-            QueueBatch(false);
+            var checkBox = new FrameworkElementFactory(typeof(CheckBox));
+            checkBox.SetBinding(ContentControl.ContentProperty, new WpfBinding(nameof(CollectionViewGroup.Name)));
+            checkBox.SetValue(FrameworkElement.MarginProperty, new Thickness(6, 6, 0, 3));
+            checkBox.SetValue(System.Windows.Controls.Control.FontWeightProperty, FontWeights.SemiBold);
+            checkBox.AddHandler(FrameworkElement.LoadedEvent, new RoutedEventHandler(OnGroupHeaderLoaded));
+            checkBox.AddHandler(FrameworkElement.UnloadedEvent, new RoutedEventHandler(OnGroupHeaderUnloaded));
+            checkBox.AddHandler(ButtonBase.ClickEvent, new RoutedEventHandler(OnGroupCheckBoxClicked));
+            return new DataTemplate { VisualTree = checkBox };
+        }
+
+        private void OnGroupHeaderLoaded(object sender, RoutedEventArgs args)
+        {
+            var checkBox = (CheckBox)sender;
+            if (_groupCheckBoxes.Add(checkBox)) checkBox.DataContextChanged += OnGroupHeaderChanged;
+            UpdateGroupSelection(checkBox);
+        }
+
+        private void OnGroupHeaderUnloaded(object sender, RoutedEventArgs args)
+        {
+            var checkBox = (CheckBox)sender;
+            if (_groupCheckBoxes.Remove(checkBox)) checkBox.DataContextChanged -= OnGroupHeaderChanged;
+        }
+
+        private void OnGroupHeaderChanged(object sender, DependencyPropertyChangedEventArgs args) =>
+            UpdateGroupSelection((CheckBox)sender);
+
+        private void OnGroupCheckBoxClicked(object sender, RoutedEventArgs args)
+        {
+            if (((CheckBox)sender).DataContext is CollectionViewGroup group)
+                ToggleSelection(group.Items.Cast<AutoSheetSheetRow>());
+        }
+
+        private void ToggleSelection(IEnumerable<AutoSheetSheetRow> rows)
+        {
+            var items = rows.ToList();
+            SetSelection(items, items.Any(row => !row.IsSelected));
+        }
+
+        private void SetSelection(IEnumerable<AutoSheetSheetRow> rows, bool selected)
+        {
+            _updatingSelection = true;
+            try
+            {
+                foreach (var row in rows) row.IsSelected = selected;
+            }
+            finally
+            {
+                _updatingSelection = false;
+                UpdateSelection();
+            }
+        }
+
+        private void OnRowSelectionChanged(object sender, PropertyChangedEventArgs args)
+        {
+            if (!_updatingSelection) UpdateSelection();
+        }
+
+        private void UpdateSelection()
+        {
+            _selectedCount.Text = $"{_rows.Count(row => row.IsSelected)} selected";
+            UpdateCheckBox(_selectInView, _rowsView.Cast<AutoSheetSheetRow>());
+            foreach (var checkBox in _groupCheckBoxes) UpdateGroupSelection(checkBox);
+        }
+
+        private static void UpdateGroupSelection(CheckBox checkBox)
+        {
+            if (checkBox.DataContext is CollectionViewGroup group)
+                UpdateCheckBox(checkBox, group.Items.Cast<AutoSheetSheetRow>());
+        }
+
+        private static void UpdateCheckBox(CheckBox checkBox, IEnumerable<AutoSheetSheetRow> rows)
+        {
+            bool hasChecked = false;
+            bool hasUnchecked = false;
+            foreach (var row in rows)
+            {
+                if (row.IsSelected) hasChecked = true;
+                else hasUnchecked = true;
+                if (hasChecked && hasUnchecked) break;
+            }
+            checkBox.IsEnabled = hasChecked || hasUnchecked;
+            checkBox.IsChecked = hasChecked && hasUnchecked ? (bool?)null : hasChecked;
         }
 
         private void QueueBatch(bool fixMarkersAndLabels)
         {
-            string action = fixMarkersAndLabels ? "Fix Markers and Labels" : "Layout Sheets";
+            if (_batchRunning) return;
             if (_document == null || !_document.IsValidObject)
             {
                 _status.Text = "Open a project before updating sheets.";
                 return;
             }
 
-            List<ElementId> selectedIds = _rows
+            var selectedSheets = _rows
                 .Where(row => row.IsSelected)
-                .Select(row => row.Id)
+                .Select(row => (row.Id, row.SheetNumber))
                 .ToList();
-            if (selectedIds.Count == 0)
+            if (selectedSheets.Count == 0)
             {
                 _status.Text = "Select at least one assembly sheet.";
                 return;
             }
 
-            if (!_handler.TryQueue(_document, selectedIds, fixMarkersAndLabels))
+            int? requestedScale = null;
+#if REVIT2024_OR_GREATER
+            if (!fixMarkersAndLabels) requestedScale = _scalePicker.RequestedScale;
+#endif
+            if (!_handler.TryQueue(_document, selectedSheets, fixMarkersAndLabels, requestedScale, _stopOnError.IsChecked == true))
             {
                 _status.Text = "An Autosheets batch is already queued.";
                 return;
@@ -371,34 +563,56 @@ namespace ParallelSystemsPlugin.AutoSheet
                     return;
                 }
 
-                _layoutButton.IsEnabled = false;
-                _fixButton.IsEnabled = false;
-                _status.Text = $"Queued {action} for {selectedIds.Count} sheet(s)...";
+                _batchRunning = true;
+                _sheetControls.IsEnabled = false;
+                _logs.Clear();
+                _status.Text = $"Queued {selectedSheets.Count} sheet(s).";
             }
             catch (Exception error)
             {
                 _handler.CancelPending();
-                _status.Text = "Unable to queue the batch: " + error.Message;
+                _status.Text = "Unable to queue the batch. " + error.Message;
             }
         }
 
-        private void OnBatchCompleted(IList<AutoSheetLayoutItemResult> results)
+        private void OnItemProcessed(Document document, AutoSheetLayoutItemResult item)
         {
-            _layoutButton.IsEnabled = true;
-            _fixButton.IsEnabled = true;
-            int succeeded = results.Count(result => result.Succeeded);
-            var lines = results.Select(result => result.Succeeded
-                ? result.FixMarkersAndLabels
-                    ? $"{result.SheetNumber}: markers and labels fixed."
-                    : $"{result.SheetNumber}: laid out at 1:{result.Scale}."
-                : $"{result.SheetNumber}: failed - {result.Error}");
-            _status.Text = $"Batch finished: {succeeded} of {results.Count} sheet(s) succeeded.\n"
-                + string.Join("\n", lines);
+            if (item.Succeeded && IsSameDocument(document))
+            {
+                var row = _rows.FirstOrDefault(candidate => candidate.Id == item.Id);
+                if (row != null) row.IsSelected = false;
+            }
+
+            _status.Text = "Processing sheets…";
+            string prefix = string.IsNullOrEmpty(item.SheetNumber) ? string.Empty : item.SheetNumber + " • ";
+            AppendLog(prefix + item.Message);
+            if (!string.IsNullOrEmpty(item.Details)) AppendLog(item.Details);
+
+            // Render selection and log changes between Revit transactions.
+            Dispatcher.Invoke(DispatcherPriority.Render, new Action(() => { }));
+        }
+
+        private void AppendLog(string line)
+        {
+            _logs.AppendText(line + Environment.NewLine);
+            if (_logs.IsVisible) _logs.ScrollToEnd();
+        }
+
+        private void OnBatchCompleted(int succeeded, int errors, int remaining)
+        {
+            if (remaining > 0) AppendLog($"Batch stopped with {remaining} sheet(s) unattempted.");
+            _batchRunning = false;
+            _sheetControls.IsEnabled = true;
+            _status.Text = $"Process Complete. {succeeded} processed, {errors} errors";
         }
 
         public void Dispose()
         {
+            _handler.ItemProcessed -= OnItemProcessed;
             _handler.Completed -= OnBatchCompleted;
+            foreach (var row in _rows) row.PropertyChanged -= OnRowSelectionChanged;
+            foreach (var checkBox in _groupCheckBoxes) checkBox.DataContextChanged -= OnGroupHeaderChanged;
+            _groupCheckBoxes.Clear();
         }
     }
 
@@ -410,11 +624,15 @@ namespace ParallelSystemsPlugin.AutoSheet
             ElementId id,
             string sheetNumber,
             string name,
+            string area,
+            string zone,
             bool isSelected)
         {
             Id = id;
             SheetNumber = sheetNumber ?? string.Empty;
             Name = name ?? string.Empty;
+            Area = area;
+            Zone = zone;
             _isSelected = isSelected;
         }
 
@@ -422,6 +640,10 @@ namespace ParallelSystemsPlugin.AutoSheet
         internal string SheetNumber { get; }
         internal string Name { get; }
         public string DisplayText => $"{SheetNumber} | {Name}";
+        public string Area { get; }
+        public string Zone { get; }
+        public string AreaGroup => string.IsNullOrEmpty(Area) ? "Unspecified" : Area;
+        public string ZoneGroup => string.IsNullOrEmpty(Zone) ? "Unspecified" : Zone;
 
         public bool IsSelected
         {
@@ -438,119 +660,4 @@ namespace ParallelSystemsPlugin.AutoSheet
         public event PropertyChangedEventHandler PropertyChanged;
     }
 
-    internal sealed class AutoSheetLayoutItemResult
-    {
-        internal string SheetNumber { get; set; }
-        internal int Scale { get; set; }
-        internal bool FixMarkersAndLabels { get; set; }
-        internal string Error { get; set; }
-        internal bool Succeeded => Error == null;
-    }
-
-    internal sealed class AutoSheetLayoutBatchHandler : IExternalEventHandler
-    {
-        private readonly object _sync = new object();
-        private BatchRequest _request;
-
-        internal event Action<IList<AutoSheetLayoutItemResult>> Completed;
-
-        internal bool TryQueue(Document document, IList<ElementId> sheetIds, bool fixMarkersAndLabels = false)
-        {
-            lock (_sync)
-            {
-                if (_request != null)
-                    return false;
-                _request = new BatchRequest(document, sheetIds.ToList(), fixMarkersAndLabels);
-                return true;
-            }
-        }
-
-        internal void CancelPending()
-        {
-            lock (_sync)
-                _request = null;
-        }
-
-        public void Execute(UIApplication application)
-        {
-            BatchRequest request;
-            lock (_sync)
-            {
-                request = _request;
-                _request = null;
-            }
-            if (request == null)
-                return;
-
-            var results = new List<AutoSheetLayoutItemResult>();
-            Document activeDocument = application.ActiveUIDocument?.Document;
-            if (activeDocument == null || !activeDocument.Equals(request.Document))
-            {
-                results.AddRange(request.SheetIds.Select(id => new AutoSheetLayoutItemResult
-                {
-                    SheetNumber = id.ToString(),
-                    Error = "The active project changed before the batch could run."
-                }));
-            }
-            else if (!App.IsUserAuthorized)
-            {
-                results.AddRange(request.SheetIds.Select(id => new AutoSheetLayoutItemResult
-                {
-                    SheetNumber = id.ToString(),
-                    Error = "Access denied. Authorization is required to use AutoSheets Layout."
-                }));
-            }
-            else
-            {
-                foreach (ElementId id in request.SheetIds)
-                {
-                    var item = new AutoSheetLayoutItemResult
-                    {
-                        SheetNumber = id.ToString(),
-                        FixMarkersAndLabels = request.FixMarkersAndLabels
-                    };
-                    try
-                    {
-#if REVIT2024_OR_GREATER
-                        var sheet = activeDocument.GetElement(id) as ViewSheet;
-                        if (sheet == null || sheet.IsPlaceholder)
-                            throw new InvalidOperationException("The selected sheet is no longer available.");
-
-                        item.SheetNumber = sheet.SheetNumber;
-                        var service = new AutoSheet.SheetLayoutService(activeDocument);
-                        if (request.FixMarkersAndLabels)
-                            service.FixMarkersAndLabels(sheet);
-                        else
-                            item.Scale = service.Run(sheet).Scale;
-#else
-                        throw new InvalidOperationException("AutoSheets Layout requires Revit 2024 or later.");
-#endif
-                    }
-                    catch (Exception error)
-                    {
-                        item.Error = error.Message;
-                    }
-                    results.Add(item);
-                }
-            }
-
-            Completed?.Invoke(results);
-        }
-
-        public string GetName() => "Parallel Systems - AutoSheets Layout Batch";
-
-        private sealed class BatchRequest
-        {
-            internal BatchRequest(Document document, List<ElementId> sheetIds, bool fixMarkersAndLabels)
-            {
-                Document = document;
-                SheetIds = sheetIds;
-                FixMarkersAndLabels = fixMarkersAndLabels;
-            }
-
-            internal Document Document { get; }
-            internal List<ElementId> SheetIds { get; }
-            internal bool FixMarkersAndLabels { get; }
-        }
-    }
 }

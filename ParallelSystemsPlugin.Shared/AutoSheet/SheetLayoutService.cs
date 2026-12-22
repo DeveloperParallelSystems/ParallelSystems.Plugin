@@ -4,6 +4,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using static ParallelSystemsPlugin.AutoSheet.LayoutGeometry;
+using RegenerationFailedException = Autodesk.Revit.Exceptions.RegenerationFailedException;
 
 namespace ParallelSystemsPlugin.AutoSheet
 {
@@ -14,13 +15,21 @@ namespace ParallelSystemsPlugin.AutoSheet
         public double LoweredMillimetres { get; internal set; }
         public bool PreparedFreshSheet { get; internal set; }
         public bool Committed { get; internal set; }
+        public bool RepairedAtCurrentScales { get; internal set; }
         public List<string> Attempts { get; } = new List<string>();
+    }
+
+    internal sealed class AutoSheetRollbackException : InvalidOperationException
+    {
+        internal AutoSheetRollbackException(string message, Exception innerException)
+            : base(message, innerException) { }
     }
 
     /// <summary>Native port of Home.dyn's accepted original-marker layout workflow.</summary>
     public sealed partial class SheetLayoutService
     {
         private static readonly int[] AutomaticScales = { 10, 20, 25, 50, 100 };
+        internal static IReadOnlyList<int> SupportedScales { get; } = Array.AsReadOnly(AutomaticScales);
 
         private readonly Document doc;
         private ViewSheet sheet;
@@ -50,14 +59,22 @@ namespace ParallelSystemsPlugin.AutoSheet
             if (doc.IsReadOnly || doc.IsModifiable) throw new InvalidOperationException("The project must be editable with no active transaction.");
             if (activeSheet == null || !activeSheet.Document.Equals(doc) || activeSheet.IsPlaceholder)
                 throw new InvalidOperationException("Open an assembly sheet before running Layout.");
-            if (requestedScale.HasValue && requestedScale != 20 && requestedScale != 25 && requestedScale != 100)
-                throw new ArgumentOutOfRangeException(nameof(requestedScale), "Choose 1:20, 1:25, or 1:100.");
+            if (requestedScale.HasValue && !SupportedScales.Contains(requestedScale.Value))
+                throw new ArgumentOutOfRangeException(nameof(requestedScale), "Choose 1:10, 1:20, 1:25, 1:50, or 1:100.");
             sheet = activeSheet;
             targets = DiscoverTargets();
             page = new LayoutRect(sheet.Outline.Min.U, sheet.Outline.Min.V, sheet.Outline.Max.U, sheet.Outline.Max.V);
-            // EditFamily must happen before starting a document transaction.
-            obstacles = ReadObstacles();
             var result = new SheetLayoutResult { SheetNumber = sheet.SheetNumber };
+            try
+            {
+                // EditFamily must happen before starting a document transaction.
+                obstacles = ReadObstacles();
+            }
+            catch (InvalidOperationException error)
+            {
+                result.Attempts.Add(error.Message);
+                return RepairAfterFailedLayout(activeSheet, result, preview, frontAlreadyMirrored);
+            }
             IEnumerable<int> scales = AutomaticScales;
             if (requestedScale.HasValue)
                 scales = new[] { requestedScale.Value };
@@ -70,14 +87,23 @@ namespace ParallelSystemsPlugin.AutoSheet
                 labelGap = gap;
                 using (var group = new TransactionGroup(doc, "AutoSheet Layout"))
                 {
-                    group.Start();
+                    if (group.Start() != TransactionStatus.Started)
+                        throw new InvalidOperationException("Revit could not start the layout transaction group.");
                     try
                     {
                         HashSet<long> recoveredPlanModels;
                         using (var transaction = NewTransaction("Prepare section markers at drawing scale"))
                         {
-                            foreach (var t in targets.Values) t.View.Scale = scale;
+                            foreach (var t in targets.Values)
+                            {
+                                if (t.View.Scale != scale) t.View.Scale = scale;
+                            }
                             doc.Regenerate();
+                            foreach (var t in targets.Values)
+                            {
+                                if (t.View.Scale != scale)
+                                    throw new InvalidOperationException(t.View.Name + $" did not accept scale 1:{scale}.");
+                            }
                             recoveredPlanModels = PositionPlanCut(scale, recoverClippedPlan: true);
                             markers = DiscoverMarkers();
                             PrepareMarkers(scale, frontAlreadyMirrored);
@@ -108,7 +134,7 @@ namespace ParallelSystemsPlugin.AutoSheet
                         VerifyMarkers(scale);
                         if (preview)
                         {
-                            if (group.RollBack() != TransactionStatus.RolledBack) throw new InvalidOperationException("Preview rollback failed.");
+                            RollBackGroup(group, "Layout preview");
                         }
                         else if (group.Assimilate() != TransactionStatus.Committed)
                             throw new InvalidOperationException("Revit did not commit the layout group.");
@@ -117,18 +143,38 @@ namespace ParallelSystemsPlugin.AutoSheet
                     }
                     catch (Exception error)
                     {
-                        if (group.GetStatus() == TransactionStatus.Started && group.RollBack() != TransactionStatus.RolledBack)
-                            throw new InvalidOperationException("Layout rollback failed. Stop and inspect the project.", error);
+                        if (error is AutoSheetRollbackException) throw;
+                        RollBackGroup(group, "Layout", error);
+                        if (error is RegenerationFailedException) throw;
                         result.Attempts.Add($"1:{scale}, title gap {gap} mm: {error.Message}");
                     }
                 }
             }
-            throw new InvalidOperationException("No safe layout was found at the requested readable scales. No changes were applied.\n\n"
-                + string.Join("\n", result.Attempts.Distinct()));
+            return RepairAfterFailedLayout(activeSheet, result, preview, frontAlreadyMirrored);
+        }
+
+        private SheetLayoutResult RepairAfterFailedLayout(ViewSheet activeSheet, SheetLayoutResult result,
+            bool preview, bool frontAlreadyMirrored)
+        {
+            try
+            {
+                FixMarkersAndLabels(activeSheet, preview, frontAlreadyMirrored);
+                result.RepairedAtCurrentScales = true;
+                result.LoweredMillimetres = 0;
+                result.Committed = !preview;
+                return result;
+            }
+            catch (Exception error) when (!(error is AutoSheetRollbackException || error is RegenerationFailedException))
+            {
+                throw new InvalidOperationException("Layout could not fit the sheet, and repair at the current scales failed.\n\n"
+                    + string.Join("\n", result.Attempts.Distinct()) + "\n\nRepair failed. " + error.Message, error);
+            }
         }
 
         // Repair annotations without running the layout solver or changing scales.
-        public void FixMarkersAndLabels(ViewSheet activeSheet)
+        public void FixMarkersAndLabels(ViewSheet activeSheet) => FixMarkersAndLabels(activeSheet, false, false);
+
+        private void FixMarkersAndLabels(ViewSheet activeSheet, bool preview, bool frontAlreadyMirrored)
         {
             if (doc.IsReadOnly || doc.IsModifiable) throw new InvalidOperationException("The project must be editable with no active transaction.");
             if (activeSheet == null || !activeSheet.Document.Equals(doc) || activeSheet.IsPlaceholder)
@@ -147,13 +193,14 @@ namespace ParallelSystemsPlugin.AutoSheet
             var annotationIds = targets.ToDictionary(p => p.Key, p => AnnotationIds(p.Value.View));
             using (var group = new TransactionGroup(doc, "Fix Markers and Labels"))
             {
-                group.Start();
+                if (group.Start() != TransactionStatus.Started)
+                    throw new InvalidOperationException("Revit could not start the repair transaction group.");
                 try
                 {
                     using (var transaction = NewTransaction("Fix section markers"))
                     {
                         MoveHiddenPlanCut(scales["left"]);
-                        PrepareMarkers(scales["plan"], false);
+                        PrepareMarkers(scales["plan"], frontAlreadyMirrored);
                         Commit(transaction);
                     }
                     using (var transaction = NewTransaction("Fix sheet labels and preserve drawing positions"))
@@ -205,16 +252,35 @@ namespace ParallelSystemsPlugin.AutoSheet
                                 throw new InvalidOperationException(pair.Value.View.Name + " title position changed; repairs were rolled back.");
                         }
                     }
-                    if (group.Assimilate() != TransactionStatus.Committed)
+                    if (preview)
+                        RollBackGroup(group, "Repair preview");
+                    else if (group.Assimilate() != TransactionStatus.Committed)
                         throw new InvalidOperationException("Revit did not commit the repairs.");
                 }
-                catch
+                catch (Exception error)
                 {
-                    if (group.GetStatus() == TransactionStatus.Started && group.RollBack() != TransactionStatus.RolledBack)
-                        throw new InvalidOperationException("Repair rollback failed. Stop and inspect the project.");
+                    if (!(error is AutoSheetRollbackException)) RollBackGroup(group, "Repair", error);
                     throw;
                 }
             }
+        }
+
+        private static void RollBackGroup(TransactionGroup group, string operation, Exception cause = null)
+        {
+            string message = $"{operation} rollback failed. Stop and inspect the project.";
+            TransactionStatus status;
+            try
+            {
+                status = group.GetStatus();
+                if (status == TransactionStatus.Started) status = group.RollBack();
+            }
+            catch (Exception error)
+            {
+                throw new AutoSheetRollbackException(message,
+                    cause == null ? error : new AggregateException(cause, error));
+            }
+            if (status != TransactionStatus.RolledBack)
+                throw new AutoSheetRollbackException(message, cause);
         }
 
         private Transaction NewTransaction(string name)
