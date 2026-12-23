@@ -13,6 +13,8 @@ using System.Windows.Threading;
 using AutomationProperties = System.Windows.Automation.AutomationProperties;
 using WpfBinding = System.Windows.Data.Binding;
 using WpfColor = System.Windows.Media.Color;
+using WpfContextMenu = System.Windows.Controls.ContextMenu;
+using WpfMenuItem = System.Windows.Controls.MenuItem;
 using WpfTextBox = System.Windows.Controls.TextBox;
 using WpfToggleButton = System.Windows.Controls.Primitives.ToggleButton;
 
@@ -205,6 +207,32 @@ namespace ParallelSystemsPlugin.AutoSheet
             _stopOnError = new CheckBox { Content = "Stop on Error", Margin = new Thickness(0, 0, 0, 6) };
             footer.Children.Add(_stopOnError);
 
+            var layoutButtons = new DockPanel();
+            var layoutBackground = new SolidColorBrush(WpfColor.FromRgb(35, 105, 150));
+            var layoutBorder = new SolidColorBrush(WpfColor.FromRgb(28, 85, 122));
+            var layoutOptions = new Button
+            {
+                Content = "▾",
+                Padding = new Thickness(10, 7, 10, 7),
+                Foreground = Brushes.White,
+                Background = layoutBackground,
+                BorderBrush = layoutBorder,
+                ToolTip = "Layout Sheets options"
+            };
+            AutomationProperties.SetName(layoutOptions, "Layout Sheets options");
+            var layoutMenu = new WpfContextMenu { Placement = PlacementMode.Bottom, PlacementTarget = layoutOptions };
+            var withoutScaling = new WpfMenuItem
+            {
+                Header = "Layout without Scaling",
+                ToolTip = "Fix section markers, crops and view titles while preserving drawing positions and scales."
+            };
+            withoutScaling.Click += (sender, args) => QueueBatch(AutoSheetBatchOperation.LayoutWithoutScaling);
+            layoutMenu.Items.Add(withoutScaling);
+            layoutOptions.ContextMenu = layoutMenu;
+            layoutOptions.Click += (sender, args) => layoutMenu.IsOpen = true;
+            DockPanel.SetDock(layoutOptions, Dock.Right);
+            layoutButtons.Children.Add(layoutOptions);
+
             var layoutButton = new Button
             {
                 Content = "Layout Sheets",
@@ -212,11 +240,12 @@ namespace ParallelSystemsPlugin.AutoSheet
                 Padding = new Thickness(10, 7, 10, 7),
                 FontWeight = FontWeights.SemiBold,
                 Foreground = Brushes.White,
-                Background = new SolidColorBrush(WpfColor.FromRgb(35, 105, 150)),
-                BorderBrush = new SolidColorBrush(WpfColor.FromRgb(28, 85, 122))
+                Background = layoutBackground,
+                BorderBrush = layoutBorder
             };
-            layoutButton.Click += (sender, args) => QueueBatch(false);
-            footer.Children.Add(layoutButton);
+            layoutButton.Click += (sender, args) => QueueBatch(AutoSheetBatchOperation.Layout);
+            layoutButtons.Children.Add(layoutButton);
+            footer.Children.Add(layoutButtons);
             var fixButton = new Button
             {
                 Content = "Fix Markers and Labels",
@@ -226,7 +255,7 @@ namespace ParallelSystemsPlugin.AutoSheet
                 Foreground = textColor,
                 Background = Brushes.White
             };
-            fixButton.Click += (sender, args) => QueueBatch(true);
+            fixButton.Click += (sender, args) => QueueBatch(AutoSheetBatchOperation.FixMarkersAndLabels);
             footer.Children.Add(fixButton);
             DockPanel.SetDock(footer, Dock.Bottom);
             _sheetControls.Children.Add(footer);
@@ -524,7 +553,7 @@ namespace ParallelSystemsPlugin.AutoSheet
             checkBox.IsChecked = hasChecked && hasUnchecked ? (bool?)null : hasChecked;
         }
 
-        private void QueueBatch(bool fixMarkersAndLabels)
+        private void QueueBatch(AutoSheetBatchOperation operation)
         {
             if (_batchRunning) return;
             if (_document == null || !_document.IsValidObject)
@@ -545,9 +574,9 @@ namespace ParallelSystemsPlugin.AutoSheet
 
             int? requestedScale = null;
 #if REVIT2024_OR_GREATER
-            if (!fixMarkersAndLabels) requestedScale = _scalePicker.RequestedScale;
+            if (operation == AutoSheetBatchOperation.Layout) requestedScale = _scalePicker.RequestedScale;
 #endif
-            if (!_handler.TryQueue(_document, selectedSheets, fixMarkersAndLabels, requestedScale, _stopOnError.IsChecked == true))
+            if (!_handler.TryQueue(_document, selectedSheets, operation, requestedScale, _stopOnError.IsChecked == true))
             {
                 _status.Text = "An Autosheets batch is already queued.";
                 return;

@@ -68,7 +68,7 @@ transaction = Transaction(doc, 'Inspect marker preparation (rollback only)')
 transaction.Start()
 try:
     for name, args in [('MoveHiddenPlanCut', [Int32(views['left'].Scale)]),
-                       ('PrepareMarkers', [Int32(views['plan'].Scale), False])]:
+                       ('PrepareMarkers', [Int32(views['plan'].Scale)])]:
         entry = {'stage': name}
         try:
             invoke(name, *args)

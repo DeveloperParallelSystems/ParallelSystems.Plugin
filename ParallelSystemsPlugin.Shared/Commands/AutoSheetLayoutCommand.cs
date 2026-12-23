@@ -9,7 +9,10 @@ namespace ParallelSystemsPlugin.Commands
     [Transaction(TransactionMode.Manual)]
     public sealed class AutoSheetLayoutCommand : IExternalCommand
     {
-        public Result Execute(ExternalCommandData commandData, ref string message, ElementSet elements)
+        public Result Execute(ExternalCommandData commandData, ref string message, ElementSet elements) =>
+            ExecuteLayout(commandData, ref message, withoutScaling: false);
+
+        internal static Result ExecuteLayout(ExternalCommandData commandData, ref string message, bool withoutScaling)
         {
             if (!App.IsUserAuthorized) return Result.Cancelled;
 #if REVIT2024_OR_GREATER
@@ -21,13 +24,22 @@ namespace ParallelSystemsPlugin.Commands
             }
             try
             {
-                var dialog = new AutoSheet.AutoSheetLayoutDialog(commandData.Application.MainWindowHandle, sheet.SheetNumber);
+                var dialog = new AutoSheet.AutoSheetLayoutDialog(
+                    commandData.Application.MainWindowHandle, sheet.SheetNumber, withoutScaling);
                 if (dialog.ShowDialog() != true) return Result.Cancelled;
 
-                var result = new AutoSheet.SheetLayoutService(doc).Run(sheet, dialog.RequestedScale,
-                    frontAlreadyMirrored: dialog.FrontAlreadyMirrored);
-                commandData.Application.ActiveUIDocument.RefreshActiveView();
+                var service = new AutoSheet.SheetLayoutService(doc);
                 const string review = "Check the section head and tail graphics before detailing. Undo restores the previous layout.";
+                if (withoutScaling)
+                {
+                    service.RunWithoutScaling(sheet);
+                    commandData.Application.ActiveUIDocument.RefreshActiveView();
+                    TaskDialog.Show("Layout without Scaling", $"Sheet {sheet.SheetNumber} updated.\n\n" + review);
+                    return Result.Succeeded;
+                }
+
+                var result = service.Run(sheet, dialog.RequestedScale);
+                commandData.Application.ActiveUIDocument.RefreshActiveView();
                 if (result.RepairedAtCurrentScales)
                 {
                     new TaskDialog("AutoSheet Layout")
@@ -56,6 +68,13 @@ namespace ParallelSystemsPlugin.Commands
             return Result.Cancelled;
 #endif
         }
+    }
+
+    [Transaction(TransactionMode.Manual)]
+    public sealed class AutoSheetLayoutWithoutScalingCommand : IExternalCommand
+    {
+        public Result Execute(ExternalCommandData commandData, ref string message, ElementSet elements) =>
+            AutoSheetLayoutCommand.ExecuteLayout(commandData, ref message, withoutScaling: true);
     }
 
     public sealed class AutoSheetLayoutAvailability : IExternalCommandAvailability

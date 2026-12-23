@@ -35,6 +35,7 @@ namespace ParallelSystemsPlugin.AutoSheet
     /// <summary>Native port of Home.dyn's accepted original-marker layout workflow.</summary>
     public sealed partial class SheetLayoutService
     {
+        private const double DefaultLabelGap = 5.0;
         private static readonly int[] AutomaticScales = { 20, 25, 10, 50, 100 };
         internal static IReadOnlyList<int> SupportedScales { get; } =
             Array.AsReadOnly(AutomaticScales.OrderBy(scale => scale).ToArray());
@@ -61,8 +62,7 @@ namespace ParallelSystemsPlugin.AutoSheet
 
         // preview performs the same committed transactions inside an outer rollback group.
         // It is used by integration QA; the ribbon calls the same method with preview=false.
-        public SheetLayoutResult Run(ViewSheet activeSheet, int? requestedScale = null, bool preview = false,
-            bool frontAlreadyMirrored = false)
+        public SheetLayoutResult Run(ViewSheet activeSheet, int? requestedScale = null, bool preview = false)
         {
             if (doc.IsReadOnly || doc.IsModifiable) throw new InvalidOperationException("The project must be editable with no active transaction.");
             if (activeSheet == null || !activeSheet.Document.Equals(doc) || activeSheet.IsPlaceholder)
@@ -81,11 +81,11 @@ namespace ParallelSystemsPlugin.AutoSheet
             catch (InvalidOperationException error)
             {
                 result.Attempts.Add(error.Message);
-                return RepairAfterFailedLayout(activeSheet, result, preview, frontAlreadyMirrored);
+                return RepairAfterFailedLayout(activeSheet, result, preview);
             }
             var scales = requestedScale.HasValue ? new[] { requestedScale.Value } : AutomaticScales;
             foreach (int scale in scales)
-            foreach (double gap in new[] { 5.0, 3.0, 2.0 })
+            foreach (double gap in new[] { DefaultLabelGap, 3.0, 2.0 })
             {
                 labelGap = gap;
                 using (var group = new TransactionGroup(doc, "AutoSheet Layout"))
@@ -107,17 +107,7 @@ namespace ParallelSystemsPlugin.AutoSheet
                                 if (t.View.Scale != scale)
                                     throw new InvalidOperationException(t.View.Name + $" did not accept scale 1:{scale}.");
                             }
-                            recoveredPlanModels = PositionPlanCut(scale, recoverClippedPlan: true);
-                            markers = DiscoverMarkers();
-                            PrepareMarkers(scale, frontAlreadyMirrored);
-                            var planPort = targets["plan"].Port;
-                            if (Label(planPort) != null)
-                            {
-                                planPort.LabelLineLength = SharedPlanFrontLineLength(
-                                    ModelOnSheet(targets["plan"]), ModelOnSheet(targets["front"]));
-                                doc.Regenerate();
-                                ExtendVerticalTailBelowPlanTitle();
-                            }
+                            recoveredPlanModels = PrepareLayoutMarkers(scale, scale);
                             Commit(transaction, preparationFailures);
                         }
                         // Finish the marker/crop transaction before measuring the
@@ -161,15 +151,96 @@ namespace ParallelSystemsPlugin.AutoSheet
                     }
                 }
             }
-            return RepairAfterFailedLayout(activeSheet, result, preview, frontAlreadyMirrored);
+            return RepairAfterFailedLayout(activeSheet, result, preview);
         }
 
-        private SheetLayoutResult RepairAfterFailedLayout(ViewSheet activeSheet, SheetLayoutResult result,
-            bool preview, bool frontAlreadyMirrored)
+        internal void RunWithoutScaling(ViewSheet activeSheet)
+        {
+            if (doc.IsReadOnly || doc.IsModifiable) throw new InvalidOperationException("The project must be editable with no active transaction.");
+            if (activeSheet == null || !activeSheet.Document.Equals(doc) || activeSheet.IsPlaceholder)
+                throw new InvalidOperationException("Select an assembly sheet before running Layout without Scaling.");
+
+            sheet = activeSheet;
+            targets = DiscoverTargets();
+            var original = targets.ToDictionary(pair => pair.Key, pair =>
+            {
+                var target = pair.Value;
+                var bounds = MeasureModelOnSheet(target, out var modelIds);
+                return (Bounds: bounds, ModelIds: modelIds, Scale: target.View.Scale);
+            });
+            int planScale = original["plan"].Scale;
+            int leftScale = original["left"].Scale;
+            labelGap = DefaultLabelGap;
+
+            const string operation = "Layout without Scaling";
+            using (var group = new TransactionGroup(doc, operation))
+            {
+                if (group.Start() != TransactionStatus.Started)
+                    throw new InvalidOperationException("Revit could not start the layout transaction group.");
+                try
+                {
+                    HashSet<long> recoveredPlanModels;
+                    using (var transaction = NewTransaction("Prepare section markers at current scales", out var preparationFailures))
+                    {
+                        recoveredPlanModels = PrepareLayoutMarkers(planScale, leftScale);
+                        Commit(transaction, preparationFailures);
+                    }
+                    using (var transaction = NewTransaction("Preserve drawing positions and align view titles", out var titleFailures))
+                    {
+                        doc.Regenerate();
+                        foreach (var pair in targets)
+                        {
+                            var before = original[pair.Key];
+                            if (before.Bounds != null)
+                                RestoreDrawingPosition(pair.Value, before.Bounds,
+                                    MeasureModelOnSheet(pair.Value, out _, before.ModelIds));
+                        }
+                        doc.Regenerate();
+                        ReanchorTitles(alignAtCurrentPositions: true);
+                        Commit(transaction, titleFailures);
+                    }
+                    foreach (var pair in targets)
+                    {
+                        var before = original[pair.Key];
+                        var after = MeasureModelOnSheet(pair.Value, out _, before.ModelIds);
+                        VerifyDrawingPosition(pair.Value, before.Bounds, after, before.Scale);
+                    }
+                    VerifyRecoveredPlanModels(recoveredPlanModels);
+                    VerifyMarkers(planScale);
+                    VerifyTitleAlignment();
+                    VerifyPlanTitleTail();
+                    if (group.Assimilate() != TransactionStatus.Committed)
+                        throw new InvalidOperationException("Revit did not commit the layout group.");
+                }
+                catch (Exception error)
+                {
+                    RollBackGroup(group, operation, error);
+                    throw;
+                }
+            }
+        }
+
+        private HashSet<long> PrepareLayoutMarkers(int planScale, int leftScale)
+        {
+            var recoveredPlanModels = PositionPlanCut(leftScale, recoverClippedPlan: true);
+            markers = DiscoverMarkers();
+            PrepareMarkers(planScale);
+            var planPort = targets["plan"].Port;
+            if (Label(planPort) != null)
+            {
+                planPort.LabelLineLength = SharedPlanFrontLineLength(
+                    ModelOnSheet(targets["plan"]), ModelOnSheet(targets["front"]));
+                doc.Regenerate();
+                ExtendVerticalTailBelowPlanTitle();
+            }
+            return recoveredPlanModels;
+        }
+
+        private SheetLayoutResult RepairAfterFailedLayout(ViewSheet activeSheet, SheetLayoutResult result, bool preview)
         {
             try
             {
-                FixMarkersAndLabels(activeSheet, preview, frontAlreadyMirrored);
+                FixMarkersAndLabels(activeSheet, preview);
                 result.RepairedAtCurrentScales = true;
                 result.LoweredMillimetres = 0;
                 result.Committed = !preview;
@@ -184,9 +255,9 @@ namespace ParallelSystemsPlugin.AutoSheet
         }
 
         // Repair annotations without running the layout solver or changing scales.
-        public void FixMarkersAndLabels(ViewSheet activeSheet) => FixMarkersAndLabels(activeSheet, false, false);
+        public void FixMarkersAndLabels(ViewSheet activeSheet) => FixMarkersAndLabels(activeSheet, false);
 
-        private void FixMarkersAndLabels(ViewSheet activeSheet, bool preview, bool frontAlreadyMirrored)
+        private void FixMarkersAndLabels(ViewSheet activeSheet, bool preview)
         {
             if (doc.IsReadOnly || doc.IsModifiable) throw new InvalidOperationException("The project must be editable with no active transaction.");
             if (activeSheet == null || !activeSheet.Document.Equals(doc) || activeSheet.IsPlaceholder)
@@ -212,7 +283,7 @@ namespace ParallelSystemsPlugin.AutoSheet
                     using (var transaction = NewTransaction("Fix section markers", out var markerFailures))
                     {
                         MoveHiddenPlanCut(scales["left"]);
-                        PrepareMarkers(scales["plan"], frontAlreadyMirrored);
+                        PrepareMarkers(scales["plan"]);
                         Commit(transaction, markerFailures);
                     }
                     using (var transaction = NewTransaction("Fix sheet labels and preserve drawing positions", out var labelFailures))
@@ -235,9 +306,7 @@ namespace ParallelSystemsPlugin.AutoSheet
                         foreach (var pair in targets)
                         {
                             var target = pair.Value;
-                            var before = positions[pair.Key];
-                            var after = ModelOnSheet(target);
-                            target.Port.SetBoxCenter(target.Port.GetBoxCenter() + new XYZ(before.X - after.X, before.Y - after.Y, 0));
+                            RestoreDrawingPosition(target, positions[pair.Key], ModelOnSheet(target));
                         }
                         doc.Regenerate();
                         // Preserve the other titles' sheet anchors, including any crop-induced shift.
@@ -257,12 +326,7 @@ namespace ParallelSystemsPlugin.AutoSheet
                     foreach (var pair in targets)
                     {
                         EnsureContent(pair.Value.View, modelIds[pair.Key], annotationIds[pair.Key]);
-                        var before = positions[pair.Key];
-                        var after = ModelOnSheet(pair.Value);
-                        if (pair.Value.View.Scale != scales[pair.Key] ||
-                            Math.Abs(before.X0 - after.X0) > Mm(.1) || Math.Abs(before.X1 - after.X1) > Mm(.1) ||
-                            Math.Abs(before.Y0 - after.Y0) > Mm(.1) || Math.Abs(before.Y1 - after.Y1) > Mm(.1))
-                            throw new InvalidOperationException(pair.Value.View.Name + " geometry position changed; repairs were rolled back.");
+                        VerifyDrawingPosition(pair.Value, positions[pair.Key], ModelOnSheet(pair.Value), scales[pair.Key]);
                         if (pair.Key != "plan" && labels[pair.Key] != null)
                         {
                             var title = Label(pair.Value.Port);
@@ -282,6 +346,22 @@ namespace ParallelSystemsPlugin.AutoSheet
                     throw;
                 }
             }
+        }
+
+        private static void RestoreDrawingPosition(Target target, LayoutRect before, LayoutRect after)
+        {
+            var shift = new XYZ(before.X - after.X, before.Y - after.Y, 0);
+            if (!shift.IsZeroLength())
+                target.Port.SetBoxCenter(target.Port.GetBoxCenter() + shift);
+        }
+
+        private static void VerifyDrawingPosition(Target target, LayoutRect before, LayoutRect after, int scale)
+        {
+            double tolerance = Mm(.1);
+            if (target.View.Scale != scale || (before != null &&
+                (Math.Abs(before.X0 - after.X0) > tolerance || Math.Abs(before.X1 - after.X1) > tolerance ||
+                 Math.Abs(before.Y0 - after.Y0) > tolerance || Math.Abs(before.Y1 - after.Y1) > tolerance)))
+                throw new InvalidOperationException(target.View.Name + " drawing position or scale changed; repairs were rolled back.");
         }
 
         private static void RollBackGroup(TransactionGroup group, string operation, Exception cause = null)
@@ -423,15 +503,17 @@ namespace ParallelSystemsPlugin.AutoSheet
                 throw new InvalidOperationException(view.Name + " model bounds exceed the assembly crop neighborhood.");
             return bound;
         }
-        private List<LayoutRect> MeasureModelBounds(View view, out HashSet<long> ids)
+        private List<LayoutRect> MeasureModelBounds(View view, out HashSet<long> ids, HashSet<long> originalIds = null)
         {
             ids = new HashSet<long>();
             var boxes = new List<LayoutRect>();
             foreach (var e in Visible(view).Where(e => e.Category?.CategoryType == CategoryType.Model))
             {
+                long id = Id(e.Id);
+                if (originalIds != null && !originalIds.Contains(id)) continue;
                 var b = Bounds(e.get_BoundingBox(view), view);
                 if (b == null || b.Width <= 0 || b.Height <= 0) continue;
-                boxes.Add(b); ids.Add(Id(e.Id));
+                boxes.Add(b); ids.Add(id);
             }
             return boxes;
         }
@@ -472,9 +554,19 @@ namespace ParallelSystemsPlugin.AutoSheet
             return new LayoutRect(points.Min(p => p.X), points.Min(p => p.Y), points.Max(p => p.X), points.Max(p => p.Y));
         }
         private LayoutRect ModelOnSheet(Target target) => Project(target, ModelBounds(target.View, out _));
-        private LayoutDrawing ReadDrawing(Target target, LayoutRect model, bool includeTitle = true)
+
+        private LayoutRect MeasureModelOnSheet(Target target, out HashSet<long> ids, HashSet<long> originalIds = null)
         {
-            if (!new LayoutRect(model.X, model.Y, model.X, model.Y).Fits(PortBounds(target.Port).Expand(Mm(6))))
+            // Plan cut recovery can reveal additional elements. Measure the same elements before and after.
+            var bounds = MeasureModelBounds(target.View, out ids, originalIds);
+            if (originalIds != null && !ids.SetEquals(originalIds))
+                throw new InvalidOperationException(target.View.Name + " lost visible model geometry; repairs were rolled back.");
+            return bounds.Count == 0 ? null : Project(target, LayoutRect.Union(bounds));
+        }
+
+        private LayoutDrawing ReadDrawing(Target target, LayoutRect model, bool includeTitle = true, bool checkFitLimits = true)
+        {
+            if (checkFitLimits && !new LayoutRect(model.X, model.Y, model.X, model.Y).Fits(PortBounds(target.Port).Expand(Mm(6))))
                 throw new InvalidOperationException(target.View.Name + " model center projects outside its viewport.");
             var parts = new List<LayoutPart> { new LayoutPart("model", model) };
             foreach (var e in Visible(target.View))
@@ -483,12 +575,13 @@ namespace ParallelSystemsPlugin.AutoSheet
                 var b = Bounds(e.get_BoundingBox(target.View), target.View);
                 if (b == null || b.Width <= 0 || b.Height <= 0) continue;
                 parts.Add(new LayoutPart("annotation " + Id(e.Id), Project(target, b)));
-                if (parts.Count > 80) throw new InvalidOperationException(target.View.Name + " exceeds the 80 printed-part layout limit.");
+                if (checkFitLimits && parts.Count > 80)
+                    throw new InvalidOperationException(target.View.Name + " exceeds the 80 printed-part layout limit.");
             }
             var label = Label(target.Port);
             if (includeTitle && label != null) parts.Add(new LayoutPart("title", label));
             var drawing = new LayoutDrawing { Parts = parts, X = model.X, Y = model.Y };
-            if (drawing.Bounds.Width > Mm(1500) || drawing.Bounds.Height > Mm(1500))
+            if (checkFitLimits && (drawing.Bounds.Width > Mm(1500) || drawing.Bounds.Height > Mm(1500)))
                 throw new InvalidOperationException(target.View.Name + " has implausibly large content bounds.");
             return drawing;
         }
@@ -567,7 +660,7 @@ namespace ParallelSystemsPlugin.AutoSheet
         private static double SharedPlanFrontLineLength(LayoutRect plan, LayoutRect front) =>
             1.5 * DefaultTitleLineLength(Math.Max(plan.Width, front.Width));
 
-        private void ReanchorTitles(bool planOnly = false)
+        private void ReanchorTitles(bool planOnly = false, bool alignAtCurrentPositions = false)
         {
             var titleTargets = targets.Where(p => !planOnly || p.Key == "plan").ToList();
             var models = titleTargets.ToDictionary(p => p.Key, p => ModelOnSheet(p.Value));
@@ -586,16 +679,17 @@ namespace ParallelSystemsPlugin.AutoSheet
             doc.Regenerate();
             var labels = titleTargets.ToDictionary(p => p.Key, p => Label(p.Value.Port));
             var drawings = titleTargets.Where(p => labels[p.Key] != null)
-                .ToDictionary(p => p.Key, p => ReadDrawing(p.Value, models[p.Key], false).Bounds);
+                .ToDictionary(p => p.Key, p => ReadDrawing(p.Value, models[p.Key],
+                    includeTitle: false, checkFitLimits: !alignAtCurrentPositions).Bounds);
 
-            // The solver puts both elevation model centers on the same row.
-            // Pick the lowest line offset from those centers so both titles clear their drawings.
+            // Fit uses the future common model center. Fixed placements share an absolute sheet line.
+            double ElevationReferenceY(string role) => alignAtCurrentPositions ? 0 : models[role].Y;
             double elevationLineOffset = double.PositiveInfinity;
             foreach (string role in new[] { "front", "left" })
             {
                 if (!drawings.TryGetValue(role, out var drawing)) continue;
                 double topAboveLine = labels[role].Y1 - LabelLineY(targets[role].Port);
-                double lineOffset = drawing.Y0 - Mm(labelGap) - topAboveLine - models[role].Y;
+                double lineOffset = drawing.Y0 - Mm(labelGap) - topAboveLine - ElevationReferenceY(role);
                 elevationLineOffset = Math.Min(elevationLineOffset, lineOffset);
             }
 
@@ -616,8 +710,13 @@ namespace ParallelSystemsPlugin.AutoSheet
                 }
                 else if (pair.Key == "front" || pair.Key == "left")
                 {
-                    left = pair.Key == "front" ? models["plan"].X0 - Mm(3) + FrontOffsetFromPlan() : model.X0 - Mm(2);
-                    top = model.Y + elevationLineOffset + label.Y1 - LabelLineY(t.Port);
+                    left = model.X0 - Mm(2);
+                    if (pair.Key == "front")
+                    {
+                        left = models["plan"].X0 - Mm(3);
+                        if (!alignAtCurrentPositions) left += FrontOffsetFromPlan();
+                    }
+                    top = ElevationReferenceY(pair.Key) + elevationLineOffset + label.Y1 - LabelLineY(t.Port);
                 }
                 desired.Add(pair.Key, (left, top));
                 var offset = t.Port.LabelOffset;
@@ -651,6 +750,15 @@ namespace ParallelSystemsPlugin.AutoSheet
             if (error != null) throw new InvalidOperationException(error);
             if (Math.Abs(drawing["front"].X - drawing["plan"].X) > Mm(.1))
                 throw new InvalidOperationException("Front and Plan geometry are no longer aligned.");
+            VerifyTitleAlignment();
+            VerifyPlanTitleTail();
+            if (drawing["front"].Y <= drawing["plan"].Y || drawing["left"].Y <= drawing["iso"].Y ||
+                drawing["left"].X <= drawing["front"].X || drawing["iso"].X <= drawing["plan"].X)
+                throw new InvalidOperationException("The required row or column ordering changed.");
+        }
+
+        private void VerifyTitleAlignment()
+        {
             var planPort = targets["plan"].Port;
             var frontPort = targets["front"].Port;
             var leftPort = targets["left"].Port;
@@ -665,10 +773,6 @@ namespace ParallelSystemsPlugin.AutoSheet
             }
             if (frontTitle != null && Label(leftPort) != null && Math.Abs(LabelLineY(frontPort) - LabelLineY(leftPort)) > Mm(.1))
                 throw new InvalidOperationException("Elevation Front and Elevation Left title lines are no longer aligned.");
-            VerifyPlanTitleTail();
-            if (drawing["front"].Y <= drawing["plan"].Y || drawing["left"].Y <= drawing["iso"].Y ||
-                drawing["left"].X <= drawing["front"].X || drawing["iso"].X <= drawing["plan"].X)
-                throw new InvalidOperationException("The required row or column ordering changed.");
         }
         private double LowerForDimensions()
         {

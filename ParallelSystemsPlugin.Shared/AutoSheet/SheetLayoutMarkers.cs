@@ -44,9 +44,7 @@ namespace ParallelSystemsPlugin.AutoSheet
                     + $"Annotation IDs removed: [{string.Join(", ", annotations.Except(afterAnnotations))}]; added: [{string.Join(", ", afterAnnotations.Except(annotations))}]. "
                     + "The operation was rejected.");
         }
-        // Stored on the original marker so save/reopen, Undo, preview and failed
-        // scale trials all keep the correction and its bookkeeping together.
-        // Unrecorded markers use the original, unmirrored assembly-sheet baseline.
+        // Keep the correction history for crops that span the section origin.
         private static readonly Guid FrontCorrectionSchemaId = new Guid("8b31f32a-280a-4e73-8341-fb82a6433790");
         private static Schema FrontCorrectionSchema()
         {
@@ -62,6 +60,59 @@ namespace ParallelSystemsPlugin.AutoSheet
             var schema = FrontCorrectionSchema();
             var entity = marker.Element.GetEntity(schema);
             return entity.IsValid() && entity.Get<bool>(schema.GetField("Applied"));
+        }
+
+        private static bool? FrontMarkerMirrored(View source, View plan)
+        {
+            var crop = source.CropBox ?? throw new InvalidOperationException(source.Name + " has no source crop.");
+            var axis = plan.RightDirection.Normalize();
+            var origin = source.Origin;
+            double first = (crop.Transform.OfPoint(new XYZ(crop.Min.X, 0, 0)) - origin).DotProduct(axis);
+            double second = (crop.Transform.OfPoint(new XYZ(crop.Max.X, 0, 0)) - origin).DotProduct(axis);
+            double min = Math.Min(first, second);
+            double max = Math.Max(first, second);
+
+            // The original assembly Front crop extends right from the section origin in
+            // Plan Detail. Mirroring moves the origin to the other end of the crop.
+            // Allow for small overlaps from crop edits without guessing on a straddling crop.
+            double tolerance = Math.Min(Mm(10), (max - min) / 10);
+            if (max <= tolerance && min < -tolerance) return true;
+            if (min >= -tolerance && max > tolerance) return false;
+            return null;
+        }
+
+        private void OrientFrontMarker(Marker front, View plan)
+        {
+            bool? mirrored = FrontMarkerMirrored(front.Source, plan);
+            bool recorded = FrontCorrectionApplied(front);
+            if (!mirrored.HasValue && !recorded)
+                throw new InvalidOperationException(front.Source.Name + " marker orientation could not be determined from its crop.");
+
+            if (mirrored == false)
+            {
+                ModelBounds(front.Source, out var frontModels);
+                var frontAnnotations = AnnotationIds(front.Source);
+                if (!ElementTransformUtils.CanMirrorElement(doc, front.Element.Id))
+                    throw new InvalidOperationException("The original Front marker cannot be mirrored.");
+                var bb = front.Element.get_BoundingBox(plan) ?? throw new InvalidOperationException("Front marker has no bounds.");
+                var center = bb.Transform.OfPoint((bb.Min + bb.Max) * .5);
+                var normal = plan.ViewDirection.Normalize();
+                var pivot = center - normal * (center - plan.Origin).DotProduct(normal);
+                ElementTransformUtils.MirrorElements(doc, new List<ElementId> { front.Element.Id },
+                    Plane.CreateByNormalAndOrigin(plan.RightDirection.Normalize(), pivot), false);
+                doc.Regenerate();
+                EnsureContent(front.Source, frontModels, frontAnnotations);
+                if (FrontMarkerMirrored(front.Source, plan) != true)
+                    throw new InvalidOperationException(front.Source.Name + " marker orientation could not be verified after mirroring.");
+            }
+
+            if (!recorded)
+            {
+                var schema = FrontCorrectionSchema();
+                var entity = new Entity(schema);
+                entity.Set(schema.GetField("Applied"), true);
+                front.Element.SetEntity(entity);
+            }
         }
         private LayoutRect PlanMarkerBounds(Marker marker)
         {
@@ -131,35 +182,11 @@ namespace ParallelSystemsPlugin.AutoSheet
                 }
             }
         }
-        private void PrepareMarkers(int scale, bool frontAlreadyMirrored)
+        private void PrepareMarkers(int scale)
         {
             var plan = targets["plan"].View;
             var references = new HashSet<long>(plan.GetReferenceSections().Select(Id));
-            var front = markers.Single(m => !m.Vertical);
-            if (!FrontCorrectionApplied(front))
-            {
-                // A legacy/manual correction has no persisted record. The ribbon
-                // lets the user adopt that state without guessing from camera vectors.
-                if (!frontAlreadyMirrored)
-                {
-                    ModelBounds(front.Source, out var frontModels);
-                    var frontAnnotations = AnnotationIds(front.Source);
-                    if (!ElementTransformUtils.CanMirrorElement(doc, front.Element.Id))
-                        throw new InvalidOperationException("The original Front marker cannot be mirrored.");
-                    var bb = front.Element.get_BoundingBox(plan) ?? throw new InvalidOperationException("Front marker has no bounds.");
-                    var center = bb.Transform.OfPoint((bb.Min + bb.Max) * .5);
-                    var n = plan.ViewDirection.Normalize();
-                    var pivot = center - n * (center - plan.Origin).DotProduct(n);
-                    ElementTransformUtils.MirrorElements(doc, new List<ElementId> { front.Element.Id },
-                        Plane.CreateByNormalAndOrigin(plan.RightDirection.Normalize(), pivot), false);
-                    doc.Regenerate();
-                    EnsureContent(front.Source, frontModels, frontAnnotations);
-                }
-                var schema = FrontCorrectionSchema();
-                var entity = new Entity(schema);
-                entity.Set(schema.GetField("Applied"), true);
-                front.Element.SetEntity(entity);
-            }
+            OrientFrontMarker(markers.Single(m => !m.Vertical), plan);
             foreach (var m in markers)
             {
                 ModelBounds(m.Source, out var ids);

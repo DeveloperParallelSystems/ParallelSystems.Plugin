@@ -23,17 +23,11 @@ namespace ParallelSystemsPlugin.AutoSheet
 
     internal sealed class AutoSheetLayoutDialog : Window
     {
-        private readonly AutoSheetScalePicker _scalePicker = new AutoSheetScalePicker();
-        private readonly CheckBox _frontAlreadyMirrored = new CheckBox
-        {
-            Content = "Front marker was already mirrored",
-            ToolTip = "Preserve a Front marker mirrored manually or by an older Layout.",
-            Margin = new Thickness(0, 12, 0, 0)
-        };
+        private readonly AutoSheetScalePicker _scalePicker;
 
-        internal AutoSheetLayoutDialog(IntPtr owner, string sheetNumber)
+        internal AutoSheetLayoutDialog(IntPtr owner, string sheetNumber, bool withoutScaling)
         {
-            Title = "AutoSheet Layout";
+            Title = withoutScaling ? "Layout without Scaling" : "AutoSheet Layout";
             Width = 400;
             SizeToContent = SizeToContent.Height;
             ResizeMode = ResizeMode.NoResize;
@@ -44,18 +38,21 @@ namespace ParallelSystemsPlugin.AutoSheet
             var content = new StackPanel { Margin = new Thickness(16) };
             content.Children.Add(new TextBlock
             {
-                Text = "Arrange " + sheetNumber,
+                Text = (withoutScaling ? "Update " : "Arrange ") + sheetNumber,
                 FontWeight = FontWeights.SemiBold,
                 TextWrapping = TextWrapping.Wrap
             });
-            content.Children.Add(new Label
+            if (!withoutScaling)
             {
-                Content = "Drawing scale",
-                Target = _scalePicker,
-                Padding = new Thickness(0, 12, 0, 4)
-            });
-            content.Children.Add(_scalePicker);
-            content.Children.Add(_frontAlreadyMirrored);
+                _scalePicker = new AutoSheetScalePicker();
+                content.Children.Add(new Label
+                {
+                    Content = "Drawing scale",
+                    Target = _scalePicker,
+                    Padding = new Thickness(0, 12, 0, 4)
+                });
+                content.Children.Add(_scalePicker);
+            }
 
             var buttons = new StackPanel
             {
@@ -63,7 +60,13 @@ namespace ParallelSystemsPlugin.AutoSheet
                 HorizontalAlignment = HorizontalAlignment.Right,
                 Margin = new Thickness(0, 18, 0, 0)
             };
-            var layout = new Button { Content = "Layout", IsDefault = true, MinWidth = 80 };
+            var layout = new Button
+            {
+                Content = withoutScaling ? "Layout without Scaling" : "Layout",
+                IsDefault = true,
+                MinWidth = 80,
+                Padding = new Thickness(8, 2, 8, 2)
+            };
             layout.Click += (sender, args) => DialogResult = true;
             buttons.Children.Add(layout);
             buttons.Children.Add(new Button
@@ -72,11 +75,10 @@ namespace ParallelSystemsPlugin.AutoSheet
             });
             content.Children.Add(buttons);
             Content = content;
-            Loaded += (sender, args) => _scalePicker.Focus();
+            Loaded += (sender, args) => ((Control)_scalePicker ?? layout).Focus();
         }
 
-        internal int? RequestedScale => _scalePicker.RequestedScale;
-        internal bool FrontAlreadyMirrored => _frontAlreadyMirrored.IsChecked == true;
+        internal int? RequestedScale => _scalePicker?.RequestedScale;
     }
 }
 #endif

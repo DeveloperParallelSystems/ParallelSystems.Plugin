@@ -5,13 +5,17 @@ commits their crop changes before measuring footprints or placing viewports.
 The outer transaction group still makes the whole operation one Undo action;
 failed fit attempts and previews roll back marker edits as well as placements.
 
-The original assembly-sheet convention mirrors Front once and preserves Left.
-The correction is recorded on the Front marker using Extensible Storage. A
-repeat Layout or save/reopen preserves that correction. Undo also restores the
-record. This is correction history, not detection of the rendered head position.
-For a marker already mirrored manually or by the old implementation, select
-the dialog's **Front marker was already mirrored** option on its first run with
-this version. Leave it unchecked on the restored original sheet 292.
+AutoSheet determines Front orientation from the source crop relative to the
+section origin, projected onto the Plan Detail horizontal axis. The assembly
+sheet convention places the original crop to the right of the origin and the
+mirrored crop to its left. Layout mirrors an original Front marker and preserves
+an already-mirrored one, including legacy and manual mirrors. Left keeps its
+orientation. A crop that extends substantially on both sides of the origin uses
+the saved correction record. If the crop is ambiguous and there is no record,
+marker preparation rolls back and reports that it could not determine orientation.
+
+The correction record is stored on the Front marker using Extensible Storage.
+Undo, preview and failed transactions roll back both the changes and the record.
 
 Both source crops are shortened against their visible content at every candidate
 scale, before crossing tails are extended and before fitting. The minimum crop
@@ -19,7 +23,6 @@ width is 20 paper mm, without a percentage floor inherited from an oversized
 previous crop. Optional crop shortening rolls back if source content changes.
 Detached, manually adjusted 2D marker grips may not follow source crop changes;
 actual marker bounds remain part of fitting and visual review is still required.
-Manual mirroring after a recorded correction is not detected by the record.
 
 Plan Detail reserves at least 3 paper mm between the model bounds and both
 original marker graphics (including symbol overhang), as well as their cut lines.
@@ -42,7 +45,7 @@ Build with deployment disabled, then load the new add-in after restarting Revit.
 Use a disposable copy of the restored original sheet
 `ATSYD3-B310-HL-RR01-TCSF-292`.
 
-1. Run Layout at 1:25 with the legacy-mirror option unchecked. Confirm Front is
+1. Run Layout at 1:25. Confirm Front is
    mirrored, Left is preserved, and source content remains visible. Confirm
    marker heads and crossing tails visually, including any detached 2D grips.
    The crop tails target 16 paper mm past the crossing, with a 15 mm minimum.
@@ -53,8 +56,9 @@ Use a disposable copy of the restored original sheet
    remain valid and the fit uses the prepared marker footprints.
 4. Undo to the original sheet and rerun; correction must apply again. Save and
    reopen a corrected sheet, rerun, and confirm no second mirror.
-5. On a separately restored sheet, mirror Front manually, select the legacy
-   option and run. Confirm it is preserved on this and subsequent runs.
+5. On a separately restored sheet, mirror Front manually and run. Confirm it is
+   preserved on this and subsequent runs. Mirror it back manually and rerun to
+   confirm the current orientation takes precedence over the saved correction.
 6. Test `Run(sheet, scale, preview: true)` and an impossible fit. Confirm marker
    correction history, crop sizes, scales and viewport locations all roll back.
 7. Test oversized source crops with model and annotation content near the ends;
@@ -95,8 +99,8 @@ In Revit, check the following on disposable sheets:
    title, as in Layout.
 3. Inspect Plan Detail marker gaps/tails and the hidden X in Elevation Left using
    Reveal Hidden Elements. Run again and after save/reopen; correction must not
-   mirror Front a second time. As with Layout's default, unrecorded Front markers
-   are assumed to be in their original assembly-sheet state.
+   mirror Front a second time. Repeat on a manually mirrored sheet with no
+   correction record.
 4. Include a sheet with missing or ambiguous targets, a pinned marker, or a
    read-only incorrect title. Verify it reports failure, retains its original
    state, and does not prevent other selected sheets from completing.

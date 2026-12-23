@@ -16,7 +16,17 @@ namespace ParallelSystemsPlugin.UI
                 LongDescription = "Fits Plan Detail, Elevation Front, Elevation Left and 3D Ortho at 1:10, 1:20, 1:25, 1:50, or 1:100, protects sheet tables and leaves space for dimensions. Requires Revit 2024 or later.",
                 Image = Icon(16), LargeImage = Icon(32)
             };
-            panel.AddItem(data);
+            var layout = (SplitButton)panel.AddItem(new SplitButtonData("PS_AutoSheetLayoutSplit", "Layout"));
+            layout.AddPushButton(data);
+            layout.AddPushButton(new PushButtonData("PS_AutoSheetLayoutWithoutScaling", "Layout without Scaling",
+                typeof(App).Assembly.Location, typeof(AutoSheetLayoutWithoutScalingCommand).FullName)
+            {
+                AvailabilityClassName = typeof(AutoSheetLayoutAvailability).FullName,
+                ToolTip = "Fix section markers, crops and view titles while preserving drawing positions and scales.",
+                Image = data.Image,
+                LargeImage = data.LargeImage
+            });
+            layout.IsSynchronizedWithCurrentItem = false;
 
             var listData = new PushButtonData("PS_ShowAutoSheetList", "Show Autosheets\nList",
                 typeof(App).Assembly.Location, typeof(ShowAutoSheetListCommand).FullName)

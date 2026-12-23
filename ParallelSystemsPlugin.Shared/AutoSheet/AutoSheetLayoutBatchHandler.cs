@@ -6,6 +6,13 @@ using System.Linq;
 
 namespace ParallelSystemsPlugin.AutoSheet
 {
+    internal enum AutoSheetBatchOperation
+    {
+        Layout,
+        LayoutWithoutScaling,
+        FixMarkersAndLabels
+    }
+
     internal sealed class AutoSheetLayoutItemResult
     {
         internal ElementId Id { get; set; }
@@ -25,12 +32,12 @@ namespace ParallelSystemsPlugin.AutoSheet
         internal event Action<int, int, int> Completed;
 
         internal bool TryQueue(Document document, IList<(ElementId Id, string SheetNumber)> sheets,
-            bool fixMarkersAndLabels, int? requestedScale, bool stopOnError)
+            AutoSheetBatchOperation operation, int? requestedScale, bool stopOnError)
         {
             lock (_sync)
             {
                 if (_request != null) return false;
-                _request = new BatchRequest(document, sheets.ToList(), fixMarkersAndLabels, requestedScale, stopOnError);
+                _request = new BatchRequest(document, sheets.ToList(), operation, requestedScale, stopOnError);
                 return true;
             }
         }
@@ -109,19 +116,26 @@ namespace ParallelSystemsPlugin.AutoSheet
 
                 item.SheetNumber = sheet.SheetNumber;
                 var service = new SheetLayoutService(request.Document);
-                if (request.FixMarkersAndLabels)
+                switch (request.Operation)
                 {
-                    service.FixMarkersAndLabels(sheet);
-                    item.Message = "Markers and labels fixed.";
-                }
-                else
-                {
-                    var layout = service.Run(sheet, request.RequestedScale);
-                    item.Message = layout.RepairedAtCurrentScales
-                        ? "Layout could not fit the sheet. Markers and labels repaired at the current scales."
-                        : $"Laid out at 1:{layout.Scale}.";
-                    if (layout.RepairedAtCurrentScales)
-                        item.Details = string.Join(Environment.NewLine, layout.Attempts.Distinct());
+                    case AutoSheetBatchOperation.Layout:
+                        var layout = service.Run(sheet, request.RequestedScale);
+                        item.Message = layout.RepairedAtCurrentScales
+                            ? "Layout could not fit the sheet. Markers and labels repaired at the current scales."
+                            : $"Laid out at 1:{layout.Scale}.";
+                        if (layout.RepairedAtCurrentScales)
+                            item.Details = string.Join(Environment.NewLine, layout.Attempts.Distinct());
+                        break;
+                    case AutoSheetBatchOperation.LayoutWithoutScaling:
+                        service.RunWithoutScaling(sheet);
+                        item.Message = "Updated markers, crops and titles at the current scales.";
+                        break;
+                    case AutoSheetBatchOperation.FixMarkersAndLabels:
+                        service.FixMarkersAndLabels(sheet);
+                        item.Message = "Markers and labels fixed.";
+                        break;
+                    default:
+                        throw new InvalidOperationException("Unknown AutoSheets batch operation.");
                 }
                 item.Succeeded = true;
             }
@@ -140,18 +154,18 @@ namespace ParallelSystemsPlugin.AutoSheet
         private sealed class BatchRequest
         {
             internal BatchRequest(Document document, List<(ElementId Id, string SheetNumber)> sheets,
-                bool fixMarkersAndLabels, int? requestedScale, bool stopOnError)
+                AutoSheetBatchOperation operation, int? requestedScale, bool stopOnError)
             {
                 Document = document;
                 Sheets = sheets;
-                FixMarkersAndLabels = fixMarkersAndLabels;
+                Operation = operation;
                 RequestedScale = requestedScale;
                 StopOnError = stopOnError;
             }
 
             internal Document Document { get; }
             internal List<(ElementId Id, string SheetNumber)> Sheets { get; }
-            internal bool FixMarkersAndLabels { get; }
+            internal AutoSheetBatchOperation Operation { get; }
             internal int? RequestedScale { get; }
             internal bool StopOnError { get; }
         }
