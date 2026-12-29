@@ -93,10 +93,12 @@ internal static class Program
             !PlanMarkerEndOverlaps(dimensionNearHead, 0, 10, 2, .5),
             "The vertical head's inward reach determines clearance above a dimension");
         Check(!PlanMarkerEndOverlaps(new LayoutRect(2, 7, 3, 8 + 1e-9), 0, 10, 2, 2),
-            "A dimension touching the padded head clearance counts as clear");
-        Check(PlanMarkerCutForGap(3, 1, 3, .5) == 2 &&
-            PlanMarkerCutForGap(3, 1, 1.5, .5) == 1.5,
-            "The vertical cut halves the body gap within the obstacle clearance limit");
+            "A dimension ending where the vertical line meets the head counts as clear");
+        double previousBodyGap = 3 - PlanMarkerCutForGap(3, 1, 3, .5);
+        double reducedBodyGap = 3 - PlanMarkerCutForGap(3, 1, 3, .25);
+        Check(reducedBodyGap == previousBodyGap * .5 &&
+            PlanMarkerCutForGap(3, 1, 1.5, .25) == 1.5,
+            "The vertical cut halves the previous body gap within the obstacle clearance limit");
         Check(PlanMarkerRightHeadGoal(3, 1, .5) == 3.25 &&
             PlanMarkerRightHeadGoal(1, 3, .5) == 3.25,
             "The horizontal head extends half a head width past the model or rightmost dimension");

@@ -13,15 +13,12 @@ namespace ParallelSystemsPlugin.UI
         {
             var smallIcon = Icon(16);
             var largeIcon = Icon(32);
-            var layout = (PulldownButton)panel.AddItem(new PulldownButtonData("PS_AutoSheetLayoutMenu", "Layout")
-            {
-                ToolTip = "Choose a scale and arrange the active assembly sheet.",
-                LongDescription = "Fits Plan Detail, Elevation Front, Elevation Left and 3D Ortho, protects sheet tables and leaves space for dimensions. Requires Revit 2024 or later.",
-                Image = smallIcon,
-                LargeImage = largeIcon
-            });
-            layout.AddPushButton(CreateButton("PS_AutoSheetLayout", "Layout (Auto)",
-                typeof(AutoSheetLayoutCommand), "Arrange the sheet at an automatically selected scale.", smallIcon, largeIcon));
+            var layout = (SplitButton)panel.AddItem(new SplitButtonData("PS_AutoSheetLayoutMenu", "Layout"));
+            var automaticLayout = CreateButton("PS_AutoSheetLayout", "Layout (Auto)", typeof(AutoSheetLayoutCommand),
+                "Arrange the sheet at an automatically selected scale. Open the arrow to choose a fixed scale.", smallIcon, largeIcon);
+            automaticLayout.LongDescription = "Fits Plan Detail, Elevation Front, Elevation Left and 3D Ortho, protects sheet tables and leaves space for dimensions. Requires Revit 2024 or later.";
+            layout.AddPushButton(automaticLayout);
+            layout.IsSynchronizedWithCurrentItem = false;
 #if REVIT2024_OR_GREATER
             foreach (int scale in SheetLayoutService.SupportedScales)
             {

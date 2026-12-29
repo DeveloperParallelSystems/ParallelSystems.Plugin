@@ -20,8 +20,10 @@ The correction record is stored on the Front marker using Extensible Storage.
 Undo, preview and failed transactions roll back both the changes and the record.
 When mirroring shifts the Front view origin, layout restores its view-owned
 detail curves to their original position relative to the model. Curves with
-the same displacement move together so Revit preserves the placement of angular
-dimensions that reference them.
+the same displacement move together. Revit can still enlarge an angular
+dimension arc when its references include both a detail curve and model geometry.
+Layout restores the arc and text to their original positions relative to the
+model and checks their placement and measured angle before committing.
 
 Both source crops are shortened against their visible content at every candidate
 scale, before crossing tails are extended and before fitting. The minimum crop
@@ -35,11 +37,12 @@ model, visible tags (including leaders), and dimensions. Placement normally
 targets 0.93 paper mm to allow 0.03 mm for numerical settling. For tags safely
 between the horizontal marker's end symbols, layout uses 80% of the usual
 distance from the tag to the cut line. Layout uses the full marker graphics
-clearance for tags near either horizontal end. The vertical marker targets half
-the standard clearance, measured from its cut line to the nearer edge of the
-model or dimensions. Layout raises its head
-only as far as needed to clear the highest visible dimension, using the inward
-reach of the section-head family. The horizontal head extends half a head width
+clearance for tags near either horizontal end. The vertical marker targets a quarter
+of the standard cut-line gap to the nearer edge of the model or dimensions.
+Layout aligns the visible upper line end with the higher of
+the model geometry and the highest visible Plan Detail dimension. It offsets the
+head anchor by the section-head family's inward reach to align the point where
+the line meets the head. The horizontal head extends half a head width
 past the rightmost edge of the model or visible dimensions. The horizontal
 tail targets 8 paper mm past the crossing, with a 7 paper mm minimum.
 Geometry and annotations alongside an end symbol still constrain placement.
@@ -79,10 +82,10 @@ Use a disposable copy of the restored original sheet
    correction history, crop sizes, scales and viewport locations all roll back.
 7. Test oversized source crops with model and annotation content near the ends;
    shortening must preserve that content and subsequent runs must remain stable.
-8. On a disposable sheet that fits at 1:20, open the ribbon's **Layout** menu
-   and choose **Layout (1:100)**. Confirm all four views use that scale and no
-   scale dialog appears. Repeat the run, then choose **Layout (Auto)** and confirm
-   it selects 1:20. Change the sheet number and confirm Auto still selects 1:20.
+8. On a disposable sheet that fits at 1:20, open the dropdown arrow below
+   **Layout (Auto)** and choose **Layout (1:100)**. Confirm all four views use
+   that scale with no scale dialog. Then click the main **Layout (Auto)** button
+   and confirm it selects 1:20. Change the sheet number and confirm Auto still selects 1:20.
    The hidden X marker should stay hidden and end up 30 paper mm above the assembly.
 
 The console AutoSheet tests exercise packing and collision detection; they do

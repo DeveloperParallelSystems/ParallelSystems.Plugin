@@ -595,7 +595,7 @@ namespace ParallelSystemsPlugin.AutoSheet
         private LayoutRect ModelBounds(View view, out HashSet<long> ids)
         {
             var bound = LayoutRect.Union(MeasureModelBounds(view, out ids));
-            var crop = view.CropBox;
+            var crop = view.CropBoxActive ? view.CropBox : null;
             if (crop != null && (bound.Width > Math.Max(5, Math.Abs(crop.Max.X - crop.Min.X) * 1.6)
                 || bound.Height > Math.Max(5, Math.Abs(crop.Max.Y - crop.Min.Y) * 1.6)))
                 throw new InvalidOperationException(view.Name + " model bounds exceed the assembly crop neighborhood.");
