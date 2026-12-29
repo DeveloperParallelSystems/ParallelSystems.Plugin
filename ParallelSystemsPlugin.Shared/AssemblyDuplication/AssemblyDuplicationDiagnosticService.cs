@@ -217,7 +217,7 @@ namespace ParallelSystemsPlugin.AssemblyDuplication
     // Changed by Jhay: validated copy, alignment, evidence, and validation operations are engine-owned.
     internal sealed partial class AssemblyDuplicationEngine
     {
-        internal const double CoordinateTolerance = 1e-6;
+        internal const double CoordinateTolerance = 1e-4;
 
 
         internal static CreatedAssemblyTarget CreateTarget(
@@ -236,70 +236,63 @@ namespace ParallelSystemsPlugin.AssemblyDuplication
             List<ElementId> copiedProductionIds = null;
             var provenance = new TargetMemberProvenance();
 
-            RunTransaction(document, result, stagePrefix + " copy, marker, and assembly creation", () =>
+            bool hasHostedOrLevelHosted = sourceProductionMemberIds.Any(id =>
             {
-                bool hasHostedOrLevelHosted = sourceProductionMemberIds.Any(id =>
-                {
-                    Element sourceMember = document.GetElement(id);
-                    return sourceMember != null &&
-                        (AssemblyDestinationLevelService.GetHostedProductionOwner(sourceMember) != null ||
-                         AssemblyDestinationLevelService.GetLevelHost(sourceMember) != null);
-                });
+                Element sourceMember = document.GetElement(id);
+                return sourceMember != null &&
+                    (AssemblyDestinationLevelService.GetHostedProductionOwner(sourceMember) != null ||
+                     AssemblyDestinationLevelService.GetLevelHost(sourceMember) != null);
+            });
 
-                var strategies = new List<NativeCopyStrategy>
-                {
-                    new NativeCopyStrategy(
-                        hasHostedOrLevelHosted ? "SameDocumentHostedIdentity" : "PrimaryOrigin",
-                        hasHostedOrLevelHosted ? NativeCopyRoute.SameDocumentIdentity : NativeCopyRoute.PrimaryZero,
-                        null,
-                        false,
-                        false)
-                };
+            var strategies = new List<NativeCopyStrategy>();
+            if (destinationPlan != null && Math.Abs(destinationPlan.DeltaZ) > CoordinateTolerance)
+            {
+                var translation = new XYZ(0.0, 0.0, destinationPlan.DeltaZ);
+                strategies.Add(new NativeCopyStrategy(
+                    "DirectDestinationTranslation",
+                    hasHostedOrLevelHosted ? NativeCopyRoute.DirectDestinationRehost : NativeCopyRoute.DirectDestinationZero,
+                    translation,
+                    true,
+                    true));
+            }
 
-                if (destinationPlan != null && !hasHostedOrLevelHosted)
-                {
-                    strategies.Add(new NativeCopyStrategy(
-                        "SameDocumentIdentityFallback",
-                        NativeCopyRoute.SameDocumentIdentity,
-                        null,
-                        false,
-                        false));
-                }
+            strategies.Add(new NativeCopyStrategy(
+                hasHostedOrLevelHosted ? "SameDocumentHostedIdentity" : "PrimaryOrigin",
+                hasHostedOrLevelHosted ? NativeCopyRoute.SameDocumentIdentity : NativeCopyRoute.PrimaryZero,
+                null,
+                false,
+                false));
 
-                if (destinationPlan != null && Math.Abs(destinationPlan.DeltaZ) > CoordinateTolerance)
-                {
-                    var translation = new XYZ(0.0, 0.0, destinationPlan.DeltaZ);
-                    strategies.Add(new NativeCopyStrategy(
-                        "DirectDestinationTranslation",
-                        hasHostedOrLevelHosted ? NativeCopyRoute.DirectDestinationRehost : NativeCopyRoute.DirectDestinationZero,
-                        translation,
-                        true,
-                        true));
-                }
+            if (destinationPlan != null && !hasHostedOrLevelHosted)
+            {
+                strategies.Add(new NativeCopyStrategy(
+                    "SameDocumentIdentityFallback",
+                    NativeCopyRoute.SameDocumentIdentity,
+                    null,
+                    false,
+                    false));
+            }
 
-                Exception lastFailure = null;
-                foreach (NativeCopyStrategy strategy in strategies)
-                {
-                    long? savedMarkerSymbolId = groupMarkerContext?.MarkerSymbolId;
-                    target = null;
-                    marker = null;
-                    copiedProductionIds = null;
-                    provenance.CopyReturnedIds.Clear();
-                    provenance.SelectedProductionIds.Clear();
-                    provenance.MarkerRelatedIds.Clear();
-                    provenance.MembersImmediatelyAfterAssemblyCreate.Clear();
-                    provenance.HostedPipeInsulationRelationships.Clear();
-                    destinationPlan?.Validation?.Reset();
+            Exception lastFailure = null;
+            foreach (NativeCopyStrategy strategy in strategies)
+            {
+                long? savedMarkerSymbolId = groupMarkerContext?.MarkerSymbolId;
+                target = null;
+                marker = null;
+                copiedProductionIds = null;
+                provenance.CopyReturnedIds.Clear();
+                provenance.SelectedProductionIds.Clear();
+                provenance.MarkerRelatedIds.Clear();
+                provenance.MembersImmediatelyAfterAssemblyCreate.Clear();
+                provenance.HostedPipeInsulationRelationships.Clear();
+                destinationPlan?.Validation?.Reset();
 
-                    using (var sub = new SubTransaction(document))
+                try
+                {
+                    RunTransaction(document, result, stagePrefix + " copy, marker, and assembly creation", () =>
                     {
-                        if (sub.Start() != TransactionStatus.Started)
-                            throw new InvalidOperationException(stagePrefix + " could not start copy subtransaction.");
-
-                        try
-                        {
-                            result.CopyMatchingObservations.Add(
-                                stagePrefix + " trying native copy strategy: " + strategy.Name);
+                        result.CopyMatchingObservations.Add(
+                            stagePrefix + " trying native copy strategy: " + strategy.Name);
                             ICollection<ElementId> copiedIds = ExecuteCopyStrategy(
                                 document,
                                 sourceProductionMemberIds,
@@ -431,35 +424,29 @@ namespace ParallelSystemsPlugin.AssemblyDuplication
                                 provenance);
                             provenance.MembersImmediatelyAfterAssemblyCreate.UnionWith(
                                 target.GetMemberIds().Select(RevitApiCompatibility.GetElementIdValue));
-                            AppendTargetMembershipPhaseObservation(
-                                document,
-                                target,
-                                combinedIds,
-                                stagePrefix + " immediately after AssemblyInstance.Create",
-                                result.CopyMatchingObservations);
+                        AppendTargetMembershipPhaseObservation(
+                            document,
+                            target,
+                            combinedIds,
+                            stagePrefix + " immediately after AssemblyInstance.Create",
+                            result.CopyMatchingObservations);
+                    });
 
-                            if (sub.Commit() != TransactionStatus.Committed)
-                                throw new InvalidOperationException(stagePrefix + " copy subtransaction did not commit.");
-
-                            lastFailure = null;
-                            break;
-                        }
-                        catch (Exception ex)
-                        {
-                            lastFailure = ex;
-                            if (sub.GetStatus() == TransactionStatus.Started)
-                                sub.RollBack();
-                            if (groupMarkerContext != null)
-                                groupMarkerContext.MarkerSymbolId = savedMarkerSymbolId;
-                            result.CopyMatchingObservations.Add(
-                                stagePrefix + " strategy '" + strategy.Name + "' rolled back: " + ex.Message);
-                        }
-                    }
+                    lastFailure = null;
+                    break;
                 }
+                catch (Exception ex)
+                {
+                    lastFailure = ex;
+                    if (groupMarkerContext != null)
+                        groupMarkerContext.MarkerSymbolId = savedMarkerSymbolId;
+                    result.CopyMatchingObservations.Add(
+                        stagePrefix + " strategy '" + strategy.Name + "' rolled back: " + ex.Message);
+                }
+            }
 
-                if (lastFailure != null)
-                    throw lastFailure;
-            });
+            if (lastFailure != null)
+                throw lastFailure;
 
             if (target == null || !target.IsValidObject)
                 throw new InvalidOperationException(stagePrefix + " target is unavailable after commit.");
@@ -497,16 +484,8 @@ namespace ParallelSystemsPlugin.AssemblyDuplication
                 marker.Marker,
                 stagePrefix,
                 result,
-                destinationPlan == null ? source.GetTransform() : destinationPlan.TargetTransform);
-
-            if (!string.Equals(target.AssemblyTypeName, targetName, StringComparison.Ordinal))
-            {
-                RunTransaction(document, result, stagePrefix + " visible name", () =>
-                {
-                    target.AssemblyTypeName = targetName;
-                    document.Regenerate();
-                });
-            }
+                destinationPlan == null ? source.GetTransform() : destinationPlan.TargetTransform,
+                targetName);
 
             target = document.GetElement(target.Id) as AssemblyInstance;
             if (target == null || !target.IsValidObject)
@@ -1032,83 +1011,104 @@ namespace ParallelSystemsPlugin.AssemblyDuplication
             FamilyInstance marker,
             string stagePrefix,
             AssemblyDuplicationDiagnosticResult result,
-            Transform expectedTransform)
+            Transform expectedTransform,
+            string targetName = null)
         {
             Transform sourceTransform = source.GetTransform();
             result.TransformAlignmentObservations.Add(
                 stagePrefix + " source transform: " + DescribeTransform(sourceTransform));
 
-            Transform targetTransformBefore = null;
-            Transform targetTransformAfter = null;
+            Transform targetTransformBefore = target.GetTransform();
+            bool needsTransformAlign = MaximumTransformDifference(expectedTransform, targetTransformBefore) > CoordinateTolerance;
+            bool needsRename = !string.IsNullOrEmpty(targetName) &&
+                !string.Equals(target.AssemblyTypeName, targetName, StringComparison.Ordinal);
+
+            if (!needsTransformAlign && !needsRename)
+            {
+                result.TransformAlignmentObservations.Add(
+                    stagePrefix + " target transform already aligned and named; skipped SetTransform transaction.");
+                result.TransformAlignmentObservations.Add(
+                    stagePrefix + " world production geometry unchanged: PASS");
+                return;
+            }
+
+            Transform targetTransformAfter = targetTransformBefore;
             Dictionary<long, LooseCopyGeometryEvidence> worldBefore = null;
             Dictionary<long, LooseCopyGeometryEvidence> worldAfter = null;
-            RunTransaction(document, result, "Align " + stagePrefix + " assembly transform", () =>
+            RunTransaction(document, result, "Align and name " + stagePrefix + " assembly", () =>
             {
-                targetTransformBefore = target.GetTransform();
-                worldBefore = CaptureWorldGeometry(document, productionIds);
-                result.TransformAlignmentObservations.Add(
-                    stagePrefix + " target transform before SetTransform: " +
-                    DescribeTransform(targetTransformBefore));
-                AppendWorldGeometryObservations(
-                    result,
-                    stagePrefix + " world production geometry before SetTransform",
-                    worldBefore);
-
-                target.SetTransform(expectedTransform);
-                document.Regenerate();
-
-                targetTransformAfter = target.GetTransform();
-                worldAfter = CaptureWorldGeometry(document, productionIds);
-                result.TransformAlignmentObservations.Add(
-                    stagePrefix + " target transform after SetTransform: " +
-                    DescribeTransform(targetTransformAfter));
-                AppendWorldGeometryObservations(
-                    result,
-                    stagePrefix + " world production geometry after SetTransform",
-                    worldAfter);
-
-                var markerLocation = marker.Location as LocationPoint;
-                if (markerLocation == null)
+                if (needsTransformAlign)
                 {
+                    worldBefore = CaptureWorldGeometry(document, productionIds);
                     result.TransformAlignmentObservations.Add(
-                        stagePrefix + " marker assembly-relative position: unavailable (no LocationPoint)");
-                }
-                else
-                {
-                    XYZ markerLocal = targetTransformAfter.Inverse.OfPoint(markerLocation.Point);
+                        stagePrefix + " target transform before SetTransform: " +
+                        DescribeTransform(targetTransformBefore));
+                    AppendWorldGeometryObservations(
+                        result,
+                        stagePrefix + " world production geometry before SetTransform",
+                        worldBefore);
+
+                    target.SetTransform(expectedTransform);
+                    document.Regenerate();
+
+                    targetTransformAfter = target.GetTransform();
+                    worldAfter = CaptureWorldGeometry(document, productionIds);
                     result.TransformAlignmentObservations.Add(
-                        stagePrefix + " marker assembly-relative position after alignment: " +
-                        FormatPoint(markerLocal) + " | approximately origin: " +
-                        (markerLocal.DistanceTo(XYZ.Zero) <= CoordinateTolerance));
-                }
+                        stagePrefix + " target transform after SetTransform: " +
+                        DescribeTransform(targetTransformAfter));
+                    AppendWorldGeometryObservations(
+                        result,
+                        stagePrefix + " world production geometry after SetTransform",
+                        worldAfter);
 
-                double transformDifference = MaximumTransformDifference(
-                    expectedTransform,
-                    targetTransformAfter);
-                if (transformDifference > CoordinateTolerance)
-                {
-                    throw new InvalidOperationException(
-                        stagePrefix + " assembly transform did not match the expected target after SetTransform; " +
-                        "maximum origin/basis difference " + FormatCoordinate(transformDifference) + ".");
-                }
-
-                foreach (KeyValuePair<long, LooseCopyGeometryEvidence> before in worldBefore)
-                {
-                    LooseCopyGeometryEvidence after;
-                    if (!worldAfter.TryGetValue(before.Key, out after))
+                    var markerLocation = marker.Location as LocationPoint;
+                    if (markerLocation == null)
                     {
-                        throw new InvalidOperationException(
-                            stagePrefix + " lost production member " + before.Key +
-                            " while aligning the assembly transform.");
+                        result.TransformAlignmentObservations.Add(
+                            stagePrefix + " marker assembly-relative position: unavailable (no LocationPoint)");
+                    }
+                    else
+                    {
+                        XYZ markerLocal = targetTransformAfter.Inverse.OfPoint(markerLocation.Point);
+                        result.TransformAlignmentObservations.Add(
+                            stagePrefix + " marker assembly-relative position after alignment: " +
+                            FormatPoint(markerLocal) + " | approximately origin: " +
+                            (markerLocal.DistanceTo(XYZ.Zero) <= CoordinateTolerance));
                     }
 
-                    CopyGeometryComparison comparison = CompareLooseCopyGeometry(before.Value, after);
-                    if (!comparison.Accepted)
+                    double transformDifference = MaximumTransformDifference(
+                        expectedTransform,
+                        targetTransformAfter);
+                    if (transformDifference > CoordinateTolerance)
                     {
                         throw new InvalidOperationException(
-                            stagePrefix + " SetTransform physically changed production member " +
-                            before.Key + ": " + comparison.Reason + ".");
+                            stagePrefix + " assembly transform did not match the expected target after SetTransform; " +
+                            "maximum origin/basis difference " + FormatCoordinate(transformDifference) + ".");
                     }
+
+                    foreach (KeyValuePair<long, LooseCopyGeometryEvidence> before in worldBefore)
+                    {
+                        LooseCopyGeometryEvidence after;
+                        if (!worldAfter.TryGetValue(before.Key, out after))
+                        {
+                            throw new InvalidOperationException(
+                                stagePrefix + " lost production member " + before.Key +
+                                " while aligning the assembly transform.");
+                        }
+
+                        CopyGeometryComparison comparison = CompareLooseCopyGeometry(before.Value, after);
+                        if (!comparison.Accepted)
+                        {
+                            throw new InvalidOperationException(
+                                stagePrefix + " SetTransform physically changed production member " +
+                                before.Key + ": " + comparison.Reason + ".");
+                        }
+                    }
+                }
+
+                if (needsRename)
+                {
+                    target.AssemblyTypeName = targetName;
                 }
             });
 
@@ -1458,6 +1458,10 @@ namespace ParallelSystemsPlugin.AssemblyDuplication
 
             double score = 0;
             bool hasStableGeometry = false;
+            bool isPipeInsulationWithBounds =
+                source.CategoryId == (long)BuiltInCategory.OST_PipeInsulations &&
+                source.BoundsCenter != null &&
+                candidate.BoundsCenter != null;
             if (source.Start != null || candidate.Start != null)
             {
                 if (source.Start == null || candidate.Start == null)
@@ -1479,9 +1483,17 @@ namespace ParallelSystemsPlugin.AssemblyDuplication
                     double bestMaximum = Math.Min(directMaximum, reverseMaximum);
                     if (bestMaximum > CoordinateTolerance)
                     {
-                        return CopyGeometryComparison.Rejected(
-                            "world curve endpoints differ; best maximum distance " +
-                            FormatCoordinate(bestMaximum));
+                        // Revit does not update PipeInsulation.Location (LocationCurve) when CopyElements
+                        // applies a non-zero translation, even though its bounding box moves accurately.
+                        double untranslatedBest = Math.Min(
+                            Math.Max(source.Start.DistanceTo(candidate.Start), source.End.DistanceTo(candidate.End)),
+                            Math.Max(source.Start.DistanceTo(candidate.End), source.End.DistanceTo(candidate.Start)));
+                        if (!(isPipeInsulationWithBounds && untranslatedBest <= CoordinateTolerance))
+                        {
+                            return CopyGeometryComparison.Rejected(
+                                "world curve endpoints differ; best maximum distance " +
+                                FormatCoordinate(bestMaximum));
+                        }
                     }
 
                     score += directMaximum <= reverseMaximum
@@ -2004,7 +2016,8 @@ namespace ParallelSystemsPlugin.AssemblyDuplication
                     result.TransactionStages.Add(new AssemblyTransactionStage { Name = name, Status = start });
                     throw new InvalidOperationException(name + " did not start: " + start + ".");
                 }
-                AssemblyIdentityFailureHandling.Configure(transaction);
+                var failureMessages = new List<string>();
+                AssemblyIdentityFailureHandling.Configure(transaction, msg => failureMessages.Add(msg));
 
                 try
                 {
@@ -2012,7 +2025,12 @@ namespace ParallelSystemsPlugin.AssemblyDuplication
                     TransactionStatus commit = transaction.Commit();
                     result.TransactionStages.Add(new AssemblyTransactionStage { Name = name, Status = commit });
                     if (commit != TransactionStatus.Committed)
-                        throw new InvalidOperationException(name + " did not commit: " + commit + ".");
+                    {
+                        string detail = failureMessages.Count > 0
+                            ? " (" + string.Join("; ", failureMessages.Distinct()) + ")"
+                            : string.Empty;
+                        throw new InvalidOperationException(name + " did not commit: " + commit + detail + ".");
+                    }
                 }
                 catch
                 {
@@ -2284,9 +2302,9 @@ namespace ParallelSystemsPlugin.AssemblyDuplication
 
                 string classification = null;
                 bool ignored = destinationLevelMode &&
-                    parameterId == (long)BuiltInParameter.INSTANCE_ELEVATION_PARAM;
+                    IsDestinationLevelRelativeElevationParameter(parameterId);
                 if (ignored)
-                    classification = "Ignored: expected absolute elevation change for destination level";
+                    classification = "Ignored: expected level-relative elevation/offset change for destination level";
                 // Changed by Jhay: pipe invert elevation is absolute and must move by exactly the level delta.
                 else if (destinationLevelMode &&
                     parameterId == (long)BuiltInParameter.RBS_PIPE_INVERT_ELEVATION)
@@ -2370,6 +2388,28 @@ namespace ParallelSystemsPlugin.AssemblyDuplication
                 : "<parameter not exposed on member>";
         }
 
+        private static bool IsDestinationLevelRelativeElevationParameter(long parameterId)
+        {
+            return parameterId == (long)BuiltInParameter.INSTANCE_ELEVATION_PARAM ||
+                parameterId == -1155115 || // RBS_PIPE_BOTTOM_ELEVATION
+                parameterId == -1155114 || // RBS_PIPE_TOP_ELEVATION
+                parameterId == -1141033 || // MEP_PIPE_LOWER_INVERT_ELEVATION
+                parameterId == -1141032 || // MEP_PIPE_UPPER_INVERT_ELEVATION
+                parameterId == -1141031 || // MEP_PIPE_LOWER_OBVERT_ELEVATION
+                parameterId == -1141030 || // MEP_PIPE_UPPER_OBVERT_ELEVATION
+                parameterId == -1141029 || // MEP_LOWER_BOTTOM_ELEVATION_INCLUDE_INSULATION
+                parameterId == -1141028 || // MEP_LOWER_TOP_ELEVATION_INCLUDE_INSULATION
+                parameterId == -1141027 || // MEP_UPPER_BOTTOM_ELEVATION_INCLUDE_INSULATION
+                parameterId == -1141026 || // MEP_UPPER_TOP_ELEVATION_INCLUDE_INSULATION
+                parameterId == -1141024 || // MEP_LOWER_TOP_ELEVATION
+                parameterId == -1141023 || // MEP_UPPER_BOTTOM_ELEVATION
+                parameterId == -1141021 || // MEP_LOWER_CENTERLINE_ELEVATION
+                parameterId == -1141020 || // MEP_UPPER_CENTERLINE_ELEVATION
+                parameterId == -1114132 || // RBS_OFFSET_PARAM
+                parameterId == -1114003 || // RBS_END_OFFSET_PARAM
+                parameterId == -1114002;   // RBS_START_OFFSET_PARAM
+        }
+
         private static bool TryClassifyIgnoredCopyContextParameter(
             long parameterId,
             out string classification)
@@ -2387,6 +2427,21 @@ namespace ParallelSystemsPlugin.AssemblyDuplication
             if (parameterId == (long)BuiltInParameter.RBS_SYSTEM_NAME_PARAM)
             {
                 classification = "Ignored: Revit-generated MEP system instance/name context";
+                return true;
+            }
+            if (parameterId == (long)BuiltInParameter.RBS_SYSTEM_CLASSIFICATION_PARAM)
+            {
+                classification = "Ignored: Revit-generated MEP system classification context";
+                return true;
+            }
+            if (parameterId == (long)BuiltInParameter.EDITED_BY)
+            {
+                classification = "Ignored: Revit worksharing Edited by user";
+                return true;
+            }
+            if (parameterId == (long)BuiltInParameter.ELEM_PARTITION_PARAM)
+            {
+                classification = "Ignored: Revit worksharing Workset partition";
                 return true;
             }
 

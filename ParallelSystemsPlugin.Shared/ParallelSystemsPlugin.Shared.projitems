@@ -43,6 +43,7 @@
     <Compile Include="$(MSBuildThisFileDirectory)AssemblyDuplication\AssemblyDocumentationModels.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)AssemblyDuplication\AssemblyDocumentationDiscoveryService.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)AssemblyDuplication\AssemblyDocumentationDuplicationService.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)AssemblyDuplication\AssemblySheetMarkerLabelRepairService.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)AssemblyDuplication\AssemblyDocumentationValidationService.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)AssemblyDuplication\AssemblyDuplicationEngine.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)AssemblyDuplication\AssemblyDuplicationDiagnosticModels.cs" />

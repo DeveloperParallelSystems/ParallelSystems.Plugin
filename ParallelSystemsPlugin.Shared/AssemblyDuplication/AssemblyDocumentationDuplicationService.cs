@@ -12,7 +12,7 @@ namespace ParallelSystemsPlugin.AssemblyDuplication
     internal static class AssemblyDocumentationDuplicationService
     {
         private const double SheetPositionTolerance = 1e-6;
-        private const double ReferenceTolerance = 1e-6;
+        private const double ReferenceTolerance = 1e-4;
 
         public static AssemblyDocumentationResult Duplicate(
             Document document,
@@ -65,13 +65,12 @@ namespace ParallelSystemsPlugin.AssemblyDuplication
                     evidence,
                     allowRecoverableRepairs);
 
-                stage = "create target assembly views";
-                RunTransaction(document, "Duplicate Assembly Documentation Views", () =>
+                stage = "create target assembly views and annotations";
+                RunTransaction(document, "Duplicate Assembly Views and Annotations", () =>
                 {
                     foreach (AssemblyDocumentationViewPlan viewPlan in plan.Views)
                     {
                         View targetView = CreateTargetView(document, target, viewPlan);
-                        document.Regenerate();
                         ApplyViewSettings(document, source, target, targetView, viewPlan, evidence);
                         FinalizeTargetViewForAnnotations(
                             document, targetView, viewPlan, evidence);
@@ -89,14 +88,8 @@ namespace ParallelSystemsPlugin.AssemblyDuplication
                         targetViewIds,
                         evidence);
                     document.Regenerate();
-                });
 
-                stage = "duplicate target assembly view annotations";
-                RunTransaction(document, "Duplicate Assembly View Annotations", () =>
-                {
-                    // Changed by Jhay: reference-bearing model geometry must be
-                    // current before target face enumeration begins.
-                    document.Regenerate();
+                    stage = "duplicate target assembly view annotations";
                     DuplicateViewAnnotations(
                         document,
                         source,
@@ -106,7 +99,6 @@ namespace ParallelSystemsPlugin.AssemblyDuplication
                         documentationElementMap,
                         evidence,
                         allowRecoverableRepairs);
-                    document.Regenerate();
                 }, suppressInteractiveFailures: allowRecoverableRepairs);
 
                 if (plan.Sheet != null)
@@ -122,7 +114,6 @@ namespace ParallelSystemsPlugin.AssemblyDuplication
                             document,
                             target.Id,
                             titleBlockTypeId);
-                        document.Regenerate();
                         if (!string.IsNullOrWhiteSpace(plan.Sheet.TargetSheetNumber))
                             targetSheet.SheetNumber = plan.Sheet.TargetSheetNumber;
                         if (!string.IsNullOrWhiteSpace(plan.Sheet.TargetSheetName))
@@ -245,15 +236,9 @@ namespace ParallelSystemsPlugin.AssemblyDuplication
                         }
                         document.Regenerate();
                         targetSheetId = Id(targetSheet.Id);
-                    });
 
-                    // Changed by Jhay: placed-view extents can change after Revit
-                    // creates every viewport and sheet annotation. Recenter once,
-                    // deterministically, after that final content regeneration.
-                    stage = "finalize target assembly viewport positions";
-                    RunTransaction(document, "Finalize Assembly Documentation Layout", () =>
-                    {
-                        document.Regenerate();
+                        // Recenter placed viewports once after final content regeneration inside the same transaction.
+                        stage = "finalize target assembly viewport positions";
                         foreach (AssemblyDocumentationViewportPlan viewportPlan in plan.Sheet.Viewports)
                         {
                             if (!targetViewportIds.TryGetValue(
@@ -286,7 +271,6 @@ namespace ParallelSystemsPlugin.AssemblyDuplication
                                 " | planned " + SheetPoint(planned) +
                                 " | action " + (recentered ? "SetBoxCenter" : "none"));
                         }
-                        document.Regenerate();
                     });
                 }
 
@@ -315,6 +299,21 @@ namespace ParallelSystemsPlugin.AssemblyDuplication
                         SourceElementId = (plan.Sheet?.SourceSheetId ?? Id(source.Id)).ToString(),
                         Action = "Review duplicated sheet/views manually before issuing drawings: " + validationEx.Message
                     });
+                }
+
+                if (targetSheetId.HasValue)
+                {
+                    stage = "fix duplicated sheet markers and labels";
+                    var targetSheet = document.GetElement(
+                        RevitApiCompatibility.CreateElementId(targetSheetId.Value)) as ViewSheet;
+                    if (targetSheet != null && targetSheet.IsValidObject)
+                    {
+                        AssemblySheetMarkerLabelRepairService.TryApplyToDuplicatedSheet(
+                            document,
+                            targetSheet,
+                            evidence,
+                            allowRecoverableRepairs);
+                    }
                 }
                 return new AssemblyDocumentationResult(targetViewIds, targetSheetId, evidence);
             }
@@ -350,6 +349,10 @@ namespace ParallelSystemsPlugin.AssemblyDuplication
 
                 string viewLabel = string.IsNullOrWhiteSpace(viewPlan.TargetName) ? targetView.Name : viewPlan.TargetName;
 
+                var viewElementMap = new Dictionary<long, long>(sourceToTargetMemberIds.Count);
+                foreach (KeyValuePair<long, long> entry in sourceToTargetMemberIds)
+                    viewElementMap[entry.Key] = entry.Value;
+
                 List<ElementId> copyRoots = viewPlan.Annotations.Items
                     .Where(item => item.Kind ==
                         AssemblyDocumentationViewAnnotationKind.IndependentCopyRoot)
@@ -374,6 +377,12 @@ namespace ParallelSystemsPlugin.AssemblyDuplication
                                     options);
                             }
                             sub.Commit();
+                            if (copied.Count == copyRoots.Count)
+                            {
+                                List<ElementId> copiedList = copied.ToList();
+                                for (int i = 0; i < copyRoots.Count; i++)
+                                    viewElementMap[Id(copyRoots[i])] = Id(copiedList[i]);
+                            }
                             evidence.Observations.Add(
                                 "VIEW ANNOTATIONS | view " + viewPlan.SourceViewId + " -> " +
                                 Id(targetView.Id) + " | independent roots requested " + copyRoots.Count +
@@ -446,7 +455,7 @@ namespace ParallelSystemsPlugin.AssemblyDuplication
                                 target,
                                 targetView,
                                 item,
-                                sourceToTargetMemberIds,
+                                viewElementMap,
                                 evidence);
                             sub.Commit();
                         }
@@ -609,13 +618,29 @@ namespace ParallelSystemsPlugin.AssemblyDuplication
             AssemblyDocumentationEvidence evidence)
         {
             AssemblyDocumentationReferenceAnnotationPlan plan = item.ReferenceAnnotation;
-            if (plan == null ||
-                plan.LineIsBound &&
+            if (plan == null)
+                throw new InvalidOperationException(
+                    "Deferred dimension " + item.ElementId + " has no dimension plan.");
+            if (plan.IsAngular)
+            {
+                if (plan.ArcCenterInView == null ||
+                    plan.ArcXDirectionInView == null ||
+                    plan.ArcYDirectionInView == null ||
+                    plan.ArcRadius <= 0 ||
+                    plan.References.Count != 2)
+                {
+                    throw new InvalidOperationException(
+                        "Deferred angular dimension " + item.ElementId + " has no complete arc plan.");
+                }
+            }
+            else if (plan.LineIsBound &&
                     (plan.LineStartInView == null || plan.LineEndInView == null) ||
                 !plan.LineIsBound &&
                     (plan.LineOriginInView == null || plan.LineDirectionInView == null))
+            {
                 throw new InvalidOperationException(
                     "Deferred dimension " + item.ElementId + " has no complete line plan.");
+            }
 
             Transform mapping = target.GetTransform().Multiply(source.GetTransform().Inverse);
             var targetReferences = new ReferenceArray();
@@ -650,13 +675,6 @@ namespace ParallelSystemsPlugin.AssemblyDuplication
                     " | " + sourceReference.Semantic.Kind);
             }
 
-            Line line = plan.LineIsBound
-                ? Line.CreateBound(
-                    ToWorldPoint(targetView, plan.LineStartInView),
-                    ToWorldPoint(targetView, plan.LineEndInView))
-                : Line.CreateUnbound(
-                    ToWorldPoint(targetView, plan.LineOriginInView),
-                    ToWorldVector(targetView, plan.LineDirectionInView).Normalize());
             DimensionType dimensionType = document.GetElement(
                 RevitApiCompatibility.CreateElementId(item.TypeId)) as DimensionType;
             if (dimensionType == null)
@@ -665,56 +683,100 @@ namespace ParallelSystemsPlugin.AssemblyDuplication
                     item.ElementId + ".");
             Dimension targetDimension = null;
             Exception primaryDimensionError = null;
-            try
+            if (plan.IsAngular)
             {
-                targetDimension = document.Create.NewDimension(
-                    targetView, line, targetReferences, dimensionType);
-            }
-            catch (Exception ex)
-            {
-                primaryDimensionError = ex;
-            }
-
-            if (targetDimension == null && plan.SegmentCount >= 2)
-            {
-                using (var sub = new SubTransaction(document))
+                double startAngle = plan.ArcStartAngle;
+                double endAngle = plan.ArcEndAngle;
+                if (Math.Abs(endAngle - startAngle) <= 1e-6)
                 {
-                    sub.Start();
-                    try
-                    {
-                        Dimension fallback = document.Create.NewDimension(targetView, line, targetReferences);
-                        if (fallback != null && fallback.IsValidObject)
+                    startAngle = 0;
+                    endAngle = Math.PI;
+                }
+                Arc arc = Arc.Create(
+                    ToWorldPoint(targetView, plan.ArcCenterInView),
+                    plan.ArcRadius,
+                    startAngle,
+                    endAngle,
+                    ToWorldVector(targetView, plan.ArcXDirectionInView).Normalize(),
+                    ToWorldVector(targetView, plan.ArcYDirectionInView).Normalize());
+                try
+                {
+                    targetDimension = AngularDimension.Create(
+                        document,
+                        targetView,
+                        arc,
+                        new[]
                         {
-                            if (Id(fallback.GetTypeId()) != Id(dimensionType.Id))
+                            targetReferences.get_Item(0),
+                            targetReferences.get_Item(1)
+                        },
+                        dimensionType);
+                }
+                catch (Exception ex)
+                {
+                    primaryDimensionError = ex;
+                }
+            }
+            else
+            {
+                Line line = plan.LineIsBound
+                    ? Line.CreateBound(
+                        ToWorldPoint(targetView, plan.LineStartInView),
+                        ToWorldPoint(targetView, plan.LineEndInView))
+                    : Line.CreateUnbound(
+                        ToWorldPoint(targetView, plan.LineOriginInView),
+                        ToWorldVector(targetView, plan.LineDirectionInView).Normalize());
+                try
+                {
+                    targetDimension = document.Create.NewDimension(
+                        targetView, line, targetReferences, dimensionType);
+                }
+                catch (Exception ex)
+                {
+                    primaryDimensionError = ex;
+                }
+
+                if (targetDimension == null && plan.SegmentCount >= 2)
+                {
+                    using (var sub = new SubTransaction(document))
+                    {
+                        sub.Start();
+                        try
+                        {
+                            Dimension fallback = document.Create.NewDimension(targetView, line, targetReferences);
+                            if (fallback != null && fallback.IsValidObject)
                             {
-                                if (!fallback.IsValidType(dimensionType.Id))
-                                    throw new InvalidOperationException("Chained dimension fallback cannot apply source DimensionType.");
-                                ElementId replacementId = fallback.ChangeTypeId(dimensionType.Id);
-                                if (replacementId != null && !RevitApiCompatibility.IsInvalidElementId(replacementId))
-                                    fallback = document.GetElement(replacementId) as Dimension ?? fallback;
-                            }
-                            document.Regenerate();
-                            fallback = document.GetElement(fallback.Id) as Dimension;
-                            if (fallback != null && Id(fallback.GetTypeId()) == Id(dimensionType.Id) &&
-                                Id(fallback.OwnerViewId) == Id(targetView.Id))
-                            {
-                                sub.Commit();
-                                targetDimension = fallback;
+                                if (Id(fallback.GetTypeId()) != Id(dimensionType.Id))
+                                {
+                                    if (!fallback.IsValidType(dimensionType.Id))
+                                        throw new InvalidOperationException("Chained dimension fallback cannot apply source DimensionType.");
+                                    ElementId replacementId = fallback.ChangeTypeId(dimensionType.Id);
+                                    if (replacementId != null && !RevitApiCompatibility.IsInvalidElementId(replacementId))
+                                        fallback = document.GetElement(replacementId) as Dimension ?? fallback;
+                                }
+                                document.Regenerate();
+                                fallback = document.GetElement(fallback.Id) as Dimension;
+                                if (fallback != null && Id(fallback.GetTypeId()) == Id(dimensionType.Id) &&
+                                    Id(fallback.OwnerViewId) == Id(targetView.Id))
+                                {
+                                    sub.Commit();
+                                    targetDimension = fallback;
+                                }
+                                else
+                                {
+                                    sub.RollBack();
+                                }
                             }
                             else
                             {
                                 sub.RollBack();
                             }
                         }
-                        else
+                        catch
                         {
-                            sub.RollBack();
+                            if (sub.GetStatus() == TransactionStatus.Started)
+                                sub.RollBack();
                         }
-                    }
-                    catch
-                    {
-                        if (sub.GetStatus() == TransactionStatus.Started)
-                            sub.RollBack();
                     }
                 }
             }
@@ -747,6 +809,13 @@ namespace ParallelSystemsPlugin.AssemblyDuplication
                 throw new InvalidOperationException(
                     "Dimension " + sourceDimensionId + " source reference on element " +
                     sourceReference.SourceElementId + " has no semantic plan.");
+
+            if (targetElement is CurveElement curveElement &&
+                semantic.Kind == AssemblyDocumentationReferenceSemanticKind.LinearCurve &&
+                curveElement.GeometryCurve != null)
+            {
+                return curveElement.GeometryCurve.Reference ?? new Reference(curveElement);
+            }
 
             List<Reference> matches;
             if (semantic.Kind == AssemblyDocumentationReferenceSemanticKind.FamilyReference)
@@ -1138,7 +1207,6 @@ namespace ParallelSystemsPlugin.AssemblyDuplication
             if (plan.Target3DOrientationShouldBeLocked && !target3D.IsLocked)
             {
                 target3D.SaveOrientationAndLock();
-                document.Regenerate();
             }
             evidence.Observations.Add(
                 "VIEW3D ORIENTATION LOCK | source view " + plan.SourceViewId +
@@ -1292,9 +1360,12 @@ namespace ParallelSystemsPlugin.AssemblyDuplication
             AssemblyDocumentationViewPlan plan,
             AssemblyDocumentationEvidence evidence)
         {
-            if (!string.IsNullOrWhiteSpace(plan.TargetName))
-                targetView.Name = plan.TargetName;
-            else
+            if (!string.IsNullOrWhiteSpace(plan.TargetName) &&
+                !string.Equals(targetView.Name, plan.TargetName, StringComparison.Ordinal))
+            {
+                TryApply(() => targetView.Name = plan.TargetName, "name", plan, evidence);
+            }
+            else if (string.IsNullOrWhiteSpace(plan.TargetName))
             {
                 View sourceView = document.GetElement(
                     RevitApiCompatibility.CreateElementId(plan.SourceViewId)) as View;
@@ -1311,7 +1382,6 @@ namespace ParallelSystemsPlugin.AssemblyDuplication
             TryApply(() => targetView.Scale = plan.Scale, "scale", plan, evidence);
             TryApply(() => targetView.DetailLevel = plan.DetailLevel, "detail level", plan, evidence);
             TryApply(() => targetView.Discipline = plan.Discipline, "discipline", plan, evidence);
-            document.Regenerate();
 
             if (targetView is View3D target3D)
             {
@@ -1397,14 +1467,12 @@ namespace ParallelSystemsPlugin.AssemblyDuplication
 
                 targetView.CropBoxActive = plan.CropBoxActive;
                 targetView.CropBoxVisible = plan.CropBoxVisible;
-                document.Regenerate();
 
                 if (sourceView != null && targetView is ViewSection)
                 {
                     ApplyRelative2DClippingPlanes(document, sourceView, targetView, sourceCrop, mapping, plan, evidence);
                 }
             }
-            document.Regenerate();
         }
 
         private static void SyncSectionMarkersAndVisibility(

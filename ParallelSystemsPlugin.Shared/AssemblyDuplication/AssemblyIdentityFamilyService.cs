@@ -263,14 +263,16 @@ namespace ParallelSystemsPlugin.AssemblyDuplication
             if (origin == null)
                 throw new ArgumentNullException(nameof(origin));
 
-            string symbolName = CreateUnusedSymbolName(document, targetName);
+            string symbolName = CreateUnusedSymbolName(document, baseSymbol.Family, targetName);
             FamilySymbol symbol = baseSymbol.Duplicate(symbolName) as FamilySymbol;
             if (symbol == null)
                 throw new InvalidOperationException("Identity symbol duplication failed.");
 
             if (!symbol.IsActive)
+            {
                 symbol.Activate();
-            document.Regenerate();
+                document.Regenerate();
+            }
 
             XYZ levelPoint = new XYZ(origin.X, origin.Y, level.ProjectElevation);
             FamilyInstance marker = document.Create.NewFamilyInstance(
@@ -332,13 +334,26 @@ namespace ParallelSystemsPlugin.AssemblyDuplication
                 .FirstOrDefault(item => string.Equals(item.Name, FamilyName, StringComparison.Ordinal));
         }
 
-        private static string CreateUnusedSymbolName(Document document, string targetName)
+        private static string CreateUnusedSymbolName(Document document, Family family, string targetName)
         {
-            var existingNames = new HashSet<string>(
-                new FilteredElementCollector(document)
-                    .WhereElementIsElementType()
-                    .Select(element => element.Name),
-                StringComparer.OrdinalIgnoreCase);
+            var existingNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            if (family != null && family.IsValidObject)
+            {
+                foreach (ElementId symbolId in family.GetFamilySymbolIds())
+                {
+                    Element symbolElement = document.GetElement(symbolId);
+                    if (symbolElement != null && !string.IsNullOrEmpty(symbolElement.Name))
+                        existingNames.Add(symbolElement.Name);
+                }
+            }
+            else
+            {
+                foreach (Element element in new FilteredElementCollector(document).WhereElementIsElementType())
+                {
+                    if (!string.IsNullOrEmpty(element.Name))
+                        existingNames.Add(element.Name);
+                }
+            }
 
             for (int attempt = 0; attempt < 20; attempt++)
             {

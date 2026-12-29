@@ -392,7 +392,14 @@ namespace ParallelSystemsPlugin.AssemblyDuplication
             IDictionary<string, string> formatting = null,
             bool lineIsBound = true,
             AssemblyDocumentationXyzSnapshot lineOriginInView = null,
-            AssemblyDocumentationXyzSnapshot lineDirectionInView = null)
+            AssemblyDocumentationXyzSnapshot lineDirectionInView = null,
+            bool isAngular = false,
+            AssemblyDocumentationXyzSnapshot arcCenterInView = null,
+            AssemblyDocumentationXyzSnapshot arcXDirectionInView = null,
+            AssemblyDocumentationXyzSnapshot arcYDirectionInView = null,
+            double arcRadius = 0,
+            double arcStartAngle = 0,
+            double arcEndAngle = 0)
         {
             CurveSignature = curveSignature ?? string.Empty;
             SegmentCount = segmentCount;
@@ -407,12 +414,26 @@ namespace ParallelSystemsPlugin.AssemblyDuplication
             LineIsBound = lineIsBound;
             LineOriginInView = lineOriginInView;
             LineDirectionInView = lineDirectionInView;
+            IsAngular = isAngular;
+            ArcCenterInView = arcCenterInView;
+            ArcXDirectionInView = arcXDirectionInView;
+            ArcYDirectionInView = arcYDirectionInView;
+            ArcRadius = arcRadius;
+            ArcStartAngle = arcStartAngle;
+            ArcEndAngle = arcEndAngle;
             Signature = string.Join(";", CurveSignature, SegmentCount, ValueText,
                 LineStartInView?.Signature ?? string.Empty,
                 LineEndInView?.Signature ?? string.Empty,
                 LineIsBound,
                 LineOriginInView?.Signature ?? string.Empty,
                 LineDirectionInView?.Signature ?? string.Empty,
+                IsAngular,
+                ArcCenterInView?.Signature ?? string.Empty,
+                ArcXDirectionInView?.Signature ?? string.Empty,
+                ArcYDirectionInView?.Signature ?? string.Empty,
+                ArcRadius.ToString("R", CultureInfo.InvariantCulture),
+                ArcStartAngle.ToString("R", CultureInfo.InvariantCulture),
+                ArcEndAngle.ToString("R", CultureInfo.InvariantCulture),
                 string.Join("|", Formatting.OrderBy(item => item.Key)
                     .Select(item => item.Key + "=" + item.Value)),
                 string.Join("|", References.Select(reference => reference.Signature)));
@@ -428,6 +449,13 @@ namespace ParallelSystemsPlugin.AssemblyDuplication
         public bool LineIsBound { get; }
         public AssemblyDocumentationXyzSnapshot LineOriginInView { get; }
         public AssemblyDocumentationXyzSnapshot LineDirectionInView { get; }
+        public bool IsAngular { get; }
+        public AssemblyDocumentationXyzSnapshot ArcCenterInView { get; }
+        public AssemblyDocumentationXyzSnapshot ArcXDirectionInView { get; }
+        public AssemblyDocumentationXyzSnapshot ArcYDirectionInView { get; }
+        public double ArcRadius { get; }
+        public double ArcStartAngle { get; }
+        public double ArcEndAngle { get; }
         public string Signature { get; }
     }
 

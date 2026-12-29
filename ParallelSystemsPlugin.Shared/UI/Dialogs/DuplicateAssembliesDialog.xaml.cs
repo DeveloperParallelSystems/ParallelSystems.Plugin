@@ -134,7 +134,16 @@ namespace ParallelSystemPlugin.UI
             };
             baseLevelItems.AddRange(levelItems);
             SourceBaseLevelComboBox.ItemsSource = baseLevelItems;
-            SourceBaseLevelComboBox.SelectedIndex = 0;
+            int defaultBaseLevelIndex = 0;
+            Level activePlanLevel = document.ActiveView?.GenLevel;
+            if (activePlanLevel != null)
+            {
+                int matchedIndex = baseLevelItems.FindIndex(item =>
+                    item.LevelId != null && item.LevelId.Equals(activePlanLevel.Id));
+                if (matchedIndex > 0)
+                    defaultBaseLevelIndex = matchedIndex;
+            }
+            SourceBaseLevelComboBox.SelectedIndex = defaultBaseLevelIndex;
 
             var revisionItems = new List<AssemblyRevisionOption>
             {

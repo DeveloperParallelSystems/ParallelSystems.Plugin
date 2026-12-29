@@ -250,8 +250,8 @@ namespace ParallelSystemsPlugin.AssemblyDuplication
         {
             long viewId = Id(view.Id);
             List<Element> candidates = new FilteredElementCollector(document)
+                .WherePasses(new ElementOwnerViewFilter(view.Id))
                 .WhereElementIsNotElementType()
-                .Where(element => Id(element.OwnerViewId) == viewId)
                 .ToList();
             var groupIds = new HashSet<long>(candidates.OfType<Group>().Select(group => Id(group.Id)));
             var sourceMemberIds = new HashSet<long>(source.GetMemberIds().Select(Id));
@@ -341,7 +341,7 @@ namespace ParallelSystemsPlugin.AssemblyDuplication
                 // preflight. A fully understood linear dimension is therefore a
                 // supported deferred operation, not a preview error.
                 kind = IsSupportedDeferredDimension(
-                    document, dimension, referencePlan, sourceMemberIds, out _)
+                    document, view, dimension, referencePlan, sourceMemberIds, out _)
                     ? AssemblyDocumentationViewAnnotationKind.SupportedDeferredDimension
                     : AssemblyDocumentationViewAnnotationKind.Dimension;
                 copyRootId = Id(ElementId.InvalidElementId);
@@ -591,7 +591,12 @@ namespace ParallelSystemsPlugin.AssemblyDuplication
                         semantic));
                 }
             }
-            Line line = dimension.Curve as Line;
+            bool isAngular = string.Equals(
+                dimension.GetType().FullName,
+                "Autodesk.Revit.DB.AngularDimension",
+                StringComparison.Ordinal);
+            Line line = isAngular ? null : dimension.Curve as Line;
+            Arc arc = isAngular ? dimension.Curve as Arc : null;
             return new AssemblyDocumentationReferenceAnnotationPlan(
                 CaptureCurveSignature(source, view, dimension, dimension.Curve, issues),
                 dimension.NumberOfSegments,
@@ -600,40 +605,55 @@ namespace ParallelSystemsPlugin.AssemblyDuplication
                 line != null && line.IsBound ? CaptureViewPoint(view, line.GetEndPoint(0)) : null,
                 line != null && line.IsBound ? CaptureViewPoint(view, line.GetEndPoint(1)) : null,
                 CaptureDimensionFormatting(dimension),
-                line?.IsBound ?? false,
+                line?.IsBound ?? (arc?.IsBound ?? false),
                 line != null && !line.IsBound ? CaptureViewPoint(view, line.Origin) : null,
                 line != null && !line.IsBound
                     ? CaptureViewVectorSnapshot(view, line.Direction)
-                    : null);
+                    : null,
+                isAngular,
+                arc != null ? CaptureViewPoint(view, arc.Center) : null,
+                arc != null ? CaptureViewVectorSnapshot(view, arc.XDirection) : null,
+                arc != null ? CaptureViewVectorSnapshot(view, arc.YDirection) : null,
+                arc?.Radius ?? 0,
+                arc != null && arc.IsBound ? arc.GetEndParameter(0) : 0,
+                arc != null && arc.IsBound ? arc.GetEndParameter(1) : (arc != null ? Math.PI : 0));
         }
 
-        // Changed by Jhay: this is deliberately a narrow preflight contract. It
-        // accepts only the observed two-reference, single-segment linear case and
-        // only when every source reference has a proven semantic representation.
+        // Changed by Jhay: accepts linear dimensions with 2+ references when every
+        // source reference has a proven semantic representation.
         private static bool IsSupportedDeferredDimension(
             Document document,
+            View view,
             Dimension dimension,
             AssemblyDocumentationReferenceAnnotationPlan plan,
             ISet<long> sourceMemberIds,
             out string reason)
         {
             reason = string.Empty;
-            if (!string.Equals(
-                    dimension.GetType().FullName,
-                    "Autodesk.Revit.DB.LinearDimension",
-                    StringComparison.Ordinal))
-                reason = "runtime is not Autodesk.Revit.DB.LinearDimension";
-            else if (!(dimension.Curve is Line))
+            string runtimeType = dimension.GetType().FullName;
+            bool isLinear = string.Equals(
+                runtimeType,
+                "Autodesk.Revit.DB.LinearDimension",
+                StringComparison.Ordinal);
+            bool isAngular = string.Equals(
+                runtimeType,
+                "Autodesk.Revit.DB.AngularDimension",
+                StringComparison.Ordinal);
+            if (!isLinear && !isAngular)
+                reason = "runtime is neither Autodesk.Revit.DB.LinearDimension nor Autodesk.Revit.DB.AngularDimension";
+            else if (isLinear && !(dimension.Curve is Line))
                 reason = "dimension curve is not a line";
-            else if (plan.References.Count != 2)
-                reason = "reference count is " + plan.References.Count + ", expected 2";
-            else if (plan.SegmentCount > 1)
-                reason = "multi-segment dimensions are not supported";
+            else if (isAngular && !(dimension.Curve is Arc))
+                reason = "angular dimension curve is not an arc";
+            else if (isLinear && plan.References.Count < 2)
+                reason = "reference count is " + plan.References.Count + ", expected at least 2";
+            else if (isAngular && plan.References.Count != 2)
+                reason = "angular reference count is " + plan.References.Count + ", expected 2";
             else if (plan.References.Any(reference =>
                          !IsSupportedReferenceOwner(
-                             document, reference.SourceElementId, sourceMemberIds)))
-                reason = "one or more references are neither source production members nor " +
-                    "proven source-hosted Pipe Insulation dependencies";
+                             document, view, reference.SourceElementId, sourceMemberIds)))
+                reason = "one or more references are neither source production members, " +
+                    "proven source-hosted Pipe Insulation dependencies, nor view-owned detail curves";
             else if (plan.References.Any(reference =>
                          reference.ReferenceType != ElementReferenceType.REFERENCE_TYPE_SURFACE &&
                          reference.ReferenceType != ElementReferenceType.REFERENCE_TYPE_LINEAR &&
@@ -641,25 +661,34 @@ namespace ParallelSystemsPlugin.AssemblyDuplication
                 reason = "one or more reference types are unsupported";
             else if (plan.References.Any(reference => reference.Semantic == null))
                 reason = "one or more source reference semantics are unresolved";
-            else if (plan.LineIsBound &&
+            else if (isLinear && plan.LineIsBound &&
                      (plan.LineStartInView == null || plan.LineEndInView == null))
                 reason = "bounded dimension line endpoints are unavailable";
-            else if (!plan.LineIsBound &&
+            else if (isLinear && !plan.LineIsBound &&
                      (plan.LineOriginInView == null || plan.LineDirectionInView == null))
                 reason = "unbounded dimension line origin/direction are unavailable";
+            else if (isAngular &&
+                     (plan.ArcCenterInView == null || plan.ArcXDirectionInView == null ||
+                      plan.ArcYDirectionInView == null || plan.ArcRadius <= 0))
+                reason = "angular dimension arc geometry is unavailable";
             return string.IsNullOrEmpty(reason);
         }
 
         private static bool IsSupportedReferenceOwner(
             Document document,
+            View view,
             long sourceElementId,
             ISet<long> sourceMemberIds)
         {
             if (sourceMemberIds.Contains(sourceElementId))
                 return true;
-            var insulation = document.GetElement(
-                RevitApiCompatibility.CreateElementId(sourceElementId)) as PipeInsulation;
-            return insulation != null && sourceMemberIds.Contains(Id(insulation.HostElementId));
+            Element element = document.GetElement(
+                RevitApiCompatibility.CreateElementId(sourceElementId));
+            var insulation = element as PipeInsulation;
+            if (insulation != null && sourceMemberIds.Contains(Id(insulation.HostElementId)))
+                return true;
+            var curveElement = element as CurveElement;
+            return curveElement != null && view != null && Id(curveElement.OwnerViewId) == Id(view.Id);
         }
 
         private static IDictionary<string, string> CaptureDimensionFormatting(Dimension dimension)
@@ -897,23 +926,6 @@ namespace ParallelSystemsPlugin.AssemblyDuplication
                 " | StableRepresentation " + stable + " | geometry " +
                 CaptureReferenceGeometrySignature(
                     source, view, dimension, geometry, issues));
-
-            if (referenced != null)
-            {
-                foreach (string candidate in CaptureGeometryReferenceCandidates(
-                             document, source, view, dimension, referenced, stable, issues))
-                {
-                    lines.Add("SOURCE GEOMETRY CANDIDATE | " + candidate);
-                }
-                if (referenced is FamilyInstance instance)
-                {
-                    foreach (string candidate in CaptureFamilyReferenceCandidates(
-                                 document, instance, stable))
-                    {
-                        lines.Add("SOURCE FAMILY CANDIDATE | " + candidate);
-                    }
-                }
-            }
 
             lines.Add(
                 "TARGET MAPPING | mapped target element id unavailable during read-only " +
@@ -1434,9 +1446,9 @@ namespace ParallelSystemsPlugin.AssemblyDuplication
             var schedules = new List<AssemblyDocumentationSchedulePlacementPlan>();
             int titleBlockRevisionScheduleCount = 0;
             foreach (ScheduleSheetInstance instance in new FilteredElementCollector(document)
+                         .WherePasses(new ElementOwnerViewFilter(sheet.Id))
                          .OfClass(typeof(ScheduleSheetInstance))
                          .Cast<ScheduleSheetInstance>()
-                         .Where(item => Id(item.OwnerViewId) == Id(sheet.Id))
                          .OrderBy(item => Id(item.Id)))
             {
                 if (instance.IsTitleblockRevisionSchedule)
@@ -1484,8 +1496,8 @@ namespace ParallelSystemsPlugin.AssemblyDuplication
         {
             long sheetId = Id(sheet.Id);
             List<Element> candidates = new FilteredElementCollector(document)
+                .WherePasses(new ElementOwnerViewFilter(sheet.Id))
                 .WhereElementIsNotElementType()
-                .Where(element => Id(element.OwnerViewId) == sheetId)
                 .Where(element => !(element is Viewport))
                 .Where(element => !(element is ScheduleSheetInstance))
                 .Where(element => element.Category == null ||
@@ -1502,10 +1514,10 @@ namespace ParallelSystemsPlugin.AssemblyDuplication
                 AddDependentClosure(document, titleBlock, sheetId, generatedIds);
             }
             foreach (ScheduleSheetInstance revisionInstance in new FilteredElementCollector(document)
+                         .WherePasses(new ElementOwnerViewFilter(sheet.Id))
                          .OfClass(typeof(ScheduleSheetInstance))
                          .Cast<ScheduleSheetInstance>()
-                         .Where(item => Id(item.OwnerViewId) == sheetId &&
-                             item.IsTitleblockRevisionSchedule))
+                         .Where(item => item.IsTitleblockRevisionSchedule))
             {
                 AddDependentClosure(document, revisionInstance, sheetId, generatedIds);
                 ViewSchedule revisionSchedule = document.GetElement(revisionInstance.ScheduleId) as ViewSchedule;

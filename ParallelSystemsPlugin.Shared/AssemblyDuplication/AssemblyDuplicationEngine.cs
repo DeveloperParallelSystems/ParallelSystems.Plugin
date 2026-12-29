@@ -35,13 +35,6 @@ namespace ParallelSystemsPlugin.AssemblyDuplication
                         request.DestinationPlan,
                         request.GroupMarkerContext);
 
-                stage = "Regenerate destination-level target";
-                RunTransaction(
-                    request.Document,
-                    working,
-                    stage,
-                    request.Document.Regenerate);
-
                 stage = "capture post-movement evidence";
                 working.SourceAfter = AssemblyEvidence.Capture(request.Document, source);
                 working.Target500After = AssemblyEvidence.Capture(request.Document, target.Assembly);

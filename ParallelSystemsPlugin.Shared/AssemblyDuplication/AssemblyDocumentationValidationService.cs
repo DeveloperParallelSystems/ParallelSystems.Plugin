@@ -252,6 +252,20 @@ namespace ParallelSystemsPlugin.AssemblyDuplication
             var matchedTargetDimensionIds = new HashSet<long>();
             Transform mapping = target.GetTransform().Multiply(source.GetTransform().Inverse);
             var sourceMemberIds = new HashSet<long>(source.GetMemberIds().Select(Id));
+            var validationElementMap = new Dictionary<long, long>(sourceToTargetMemberIds.Count);
+            foreach (KeyValuePair<long, long> entry in sourceToTargetMemberIds)
+                validationElementMap[entry.Key] = entry.Value;
+            List<AssemblyDocumentationViewAnnotationItem> sourceCopyRoots = sourceViewPlan.Annotations.Items
+                .Where(item => item.Kind == AssemblyDocumentationViewAnnotationKind.IndependentCopyRoot)
+                .ToList();
+            List<AssemblyDocumentationViewAnnotationItem> targetCopyRoots = targetPlan.Items
+                .Where(item => item.Kind == AssemblyDocumentationViewAnnotationKind.IndependentCopyRoot)
+                .ToList();
+            if (sourceCopyRoots.Count == targetCopyRoots.Count)
+            {
+                for (int i = 0; i < sourceCopyRoots.Count; i++)
+                    validationElementMap[sourceCopyRoots[i].ElementId] = targetCopyRoots[i].ElementId;
+            }
             foreach (AssemblyDocumentationViewAnnotationItem sourceDimension in sourceDeferred)
             {
                 var evaluations = new List<Tuple<
@@ -266,7 +280,7 @@ namespace ParallelSystemsPlugin.AssemblyDuplication
                         sourceDimension,
                         candidate,
                         Id(targetView.Id),
-                        sourceToTargetMemberIds,
+                        validationElementMap,
                         sourceMemberIds,
                         mapping,
                         out IReadOnlyList<string> predicateResults);
@@ -392,18 +406,38 @@ namespace ParallelSystemsPlugin.AssemblyDuplication
                 "expected [" + DictionarySignature(sourcePlan.Formatting) +
                 "], found [" + DictionarySignature(targetPlan.Formatting) + "]");
             equivalent &= Predicate(results, "Dimension curve kind",
+                sourcePlan.IsAngular == targetPlan.IsAngular &&
                 sourcePlan.LineIsBound == targetPlan.LineIsBound,
-                "source IsBound=" + sourcePlan.LineIsBound +
+                "source IsAngular=" + sourcePlan.IsAngular +
+                ", target IsAngular=" + targetPlan.IsAngular +
+                ", source IsBound=" + sourcePlan.LineIsBound +
                 ", target IsBound=" + targetPlan.LineIsBound);
 
-            bool directionEquivalent = SameDimensionLineDirection(sourcePlan, targetPlan);
-            equivalent &= Predicate(results, "Dimension curve direction",
-                directionEquivalent,
-                DimensionLineDirectionDetails(sourcePlan, targetPlan));
-            bool placementEquivalent = SameDimensionLinePlacement(sourcePlan, targetPlan);
-            equivalent &= Predicate(results, "Dimension curve placement/origin",
-                placementEquivalent,
-                DimensionLinePlacementDetails(sourcePlan, targetPlan));
+            if (sourcePlan.IsAngular)
+            {
+                bool arcMatches = targetPlan.IsAngular &&
+                    sourcePlan.ArcCenterInView != null &&
+                    targetPlan.ArcCenterInView != null &&
+                    SamePoint(sourcePlan.ArcCenterInView, targetPlan.ArcCenterInView) &&
+                    Math.Abs(sourcePlan.ArcRadius - targetPlan.ArcRadius) <= Tolerance;
+                equivalent &= Predicate(results, "Angular dimension arc",
+                    arcMatches,
+                    "source center=" + OptionalPoint(sourcePlan.ArcCenterInView?.ToXyz()) +
+                    " r=" + sourcePlan.ArcRadius.ToString("F4", CultureInfo.InvariantCulture) +
+                    ", target center=" + OptionalPoint(targetPlan.ArcCenterInView?.ToXyz()) +
+                    " r=" + targetPlan.ArcRadius.ToString("F4", CultureInfo.InvariantCulture));
+            }
+            else
+            {
+                bool directionEquivalent = SameDimensionLineDirection(sourcePlan, targetPlan);
+                equivalent &= Predicate(results, "Dimension curve direction",
+                    directionEquivalent,
+                    DimensionLineDirectionDetails(sourcePlan, targetPlan));
+                bool placementEquivalent = SameDimensionLinePlacement(sourcePlan, targetPlan);
+                equivalent &= Predicate(results, "Dimension curve placement/origin",
+                    placementEquivalent,
+                    DimensionLinePlacementDetails(sourcePlan, targetPlan));
+            }
             // Changed by Jhay: raw curve signatures are diagnostic only. Revit may
             // reverse an unbounded line direction or choose another origin on that
             // same infinite line when NewDimension canonicalizes the result.
@@ -857,17 +891,16 @@ namespace ParallelSystemsPlugin.AssemblyDuplication
                         : matches.Count + " matching placements") + ".");
             }
 
-            List<ScheduleSheetInstance> targetSchedules = new FilteredElementCollector(document)
+            List<ScheduleSheetInstance> allSheetSchedules = new FilteredElementCollector(document)
+                .WherePasses(new ElementOwnerViewFilter(targetSheet.Id))
                 .OfClass(typeof(ScheduleSheetInstance))
                 .Cast<ScheduleSheetInstance>()
-                .Where(item => Id(item.OwnerViewId) == Id(targetSheet.Id) &&
-                    !item.IsTitleblockRevisionSchedule)
                 .ToList();
-            int targetRevisionScheduleCount = new FilteredElementCollector(document)
-                .OfClass(typeof(ScheduleSheetInstance))
-                .Cast<ScheduleSheetInstance>()
-                .Count(item => Id(item.OwnerViewId) == Id(targetSheet.Id) &&
-                    item.IsTitleblockRevisionSchedule);
+            List<ScheduleSheetInstance> targetSchedules = allSheetSchedules
+                .Where(item => !item.IsTitleblockRevisionSchedule)
+                .ToList();
+            int targetRevisionScheduleCount = allSheetSchedules
+                .Count(item => item.IsTitleblockRevisionSchedule);
             Check(evidence, failures, "Title-block revision schedules",
                 targetRevisionScheduleCount == plan.Sheet.TitleBlockRevisionScheduleCount,
                 "Expected title-block-derived count " + plan.Sheet.TitleBlockRevisionScheduleCount +

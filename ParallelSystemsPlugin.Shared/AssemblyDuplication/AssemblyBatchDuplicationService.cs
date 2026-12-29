@@ -138,15 +138,23 @@ namespace ParallelSystemsPlugin.AssemblyDuplication
                     AssemblyDocumentationPlan ownerDocPlan = null;
                     if (group.DocumentationOwnerId.HasValue)
                     {
-                        var ownerSource = document.GetElement(
-                            RevitApiCompatibility.CreateElementId(group.DocumentationOwnerId.Value)) as AssemblyInstance;
-                        if (ownerSource != null && ownerSource.IsValidObject)
+                        if (itemBySourceId.TryGetValue(group.DocumentationOwnerId.Value, out AssemblyBatchPlanItem preplannedOwner) &&
+                            preplannedOwner.Documentation != null)
                         {
-                            ownerDocDiscovery = AssemblyDocumentationDiscoveryService.Discover(
-                                document,
-                                ownerSource,
-                                group.TargetName);
-                            ownerDocPlan = ownerDocDiscovery?.Plan;
+                            ownerDocPlan = preplannedOwner.Documentation;
+                        }
+                        else
+                        {
+                            var ownerSource = document.GetElement(
+                                RevitApiCompatibility.CreateElementId(group.DocumentationOwnerId.Value)) as AssemblyInstance;
+                            if (ownerSource != null && ownerSource.IsValidObject)
+                            {
+                                ownerDocDiscovery = AssemblyDocumentationDiscoveryService.Discover(
+                                    document,
+                                    ownerSource,
+                                    group.TargetName);
+                                ownerDocPlan = ownerDocDiscovery?.Plan;
+                            }
                         }
                     }
 
