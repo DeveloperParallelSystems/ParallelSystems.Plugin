@@ -37,6 +37,11 @@ namespace ParallelSystemsPlugin.AutoSheet
     {
         private const double DefaultLabelGap = 5.0;
         private static readonly int[] AutomaticScales = { 20, 25, 10, 50, 100 };
+        private static readonly IReadOnlyDictionary<string, string> TargetNames = new Dictionary<string, string>
+        {
+            { "plan", "Plan Detail" }, { "front", "Elevation Front" },
+            { "left", "Elevation Left" }, { "iso", "3D Ortho" }
+        };
         private static readonly string[] PlanMarkerRoles = { "left", "front" };
         private static readonly BuiltInCategory[] SectionMarkerCategories =
             { BuiltInCategory.OST_Viewers, BuiltInCategory.OST_Sections, BuiltInCategory.OST_ReferenceViewer };
@@ -74,6 +79,36 @@ namespace ParallelSystemsPlugin.AutoSheet
                 throw new ArgumentOutOfRangeException(nameof(requestedScale), "Choose 1:10, 1:20, 1:25, 1:50, or 1:100.");
             sheet = activeSheet;
             targets = DiscoverTargets();
+            var hiddenMarkers = FindHiddenPlanMarkers();
+            if (!NeedsViewNameAndMarkerRepair(hiddenMarkers))
+                return RunLayout(requestedScale, preview);
+
+            const string operation = "AutoSheet Layout";
+            using (var group = new TransactionGroup(doc, operation))
+            {
+                if (group.Start() != TransactionStatus.Started)
+                    throw new InvalidOperationException("Revit could not start the layout transaction group.");
+                try
+                {
+                    RepairViewNamesAndMarkerVisibility(hiddenMarkers, preview: false);
+                    var result = RunLayout(requestedScale, preview: false);
+                    if (preview)
+                        RollBackGroup(group, "Layout preview");
+                    else if (group.Assimilate() != TransactionStatus.Committed)
+                        throw new InvalidOperationException("Revit did not commit the layout group.");
+                    result.Committed = !preview;
+                    return result;
+                }
+                catch (Exception error)
+                {
+                    if (!(error is AutoSheetRollbackException)) RollBackGroup(group, operation, error);
+                    throw;
+                }
+            }
+        }
+
+        private SheetLayoutResult RunLayout(int? requestedScale, bool preview)
+        {
             page = new LayoutRect(sheet.Outline.Min.U, sheet.Outline.Min.V, sheet.Outline.Max.U, sheet.Outline.Max.V);
             var result = new SheetLayoutResult { SheetNumber = sheet.SheetNumber };
             try
@@ -84,7 +119,7 @@ namespace ParallelSystemsPlugin.AutoSheet
             catch (InvalidOperationException error)
             {
                 result.Attempts.Add(error.Message);
-                return RepairAfterFailedLayout(activeSheet, result, preview);
+                return RepairAfterFailedLayout(result, preview);
             }
             var scales = requestedScale.HasValue ? new[] { requestedScale.Value } : AutomaticScales;
             foreach (int scale in scales)
@@ -154,7 +189,7 @@ namespace ParallelSystemsPlugin.AutoSheet
                     }
                 }
             }
-            return RepairAfterFailedLayout(activeSheet, result, preview);
+            return RepairAfterFailedLayout(result, preview);
         }
 
         internal void RunWithoutScaling(ViewSheet activeSheet)
@@ -182,6 +217,10 @@ namespace ParallelSystemsPlugin.AutoSheet
                     throw new InvalidOperationException("Revit could not start the layout transaction group.");
                 try
                 {
+                    var hiddenMarkers = FindHiddenPlanMarkers();
+                    if (NeedsViewNameAndMarkerRepair(hiddenMarkers))
+                        RepairViewNamesAndMarkerVisibility(hiddenMarkers, preview: false);
+
                     HashSet<long> recoveredPlanModels;
                     using (var transaction = NewTransaction("Prepare section markers at current scales", out var preparationFailures))
                     {
@@ -239,11 +278,11 @@ namespace ParallelSystemsPlugin.AutoSheet
             return recoveredPlanModels;
         }
 
-        private SheetLayoutResult RepairAfterFailedLayout(ViewSheet activeSheet, SheetLayoutResult result, bool preview)
+        private SheetLayoutResult RepairAfterFailedLayout(SheetLayoutResult result, bool preview)
         {
             try
             {
-                FixMarkersAndLabels(activeSheet, preview);
+                RepairViewNamesAndMarkerVisibility(FindHiddenPlanMarkers(), preview);
                 result.RepairedAtCurrentScales = true;
                 result.LoweredMillimetres = 0;
                 result.Committed = !preview;
@@ -257,18 +296,26 @@ namespace ParallelSystemsPlugin.AutoSheet
             }
         }
 
-        // Repair annotations without running the layout solver or changing scales.
-        public void FixMarkersAndLabels(ViewSheet activeSheet) =>
-            FixMarkersAndLabels(activeSheet, preview: false, revealHiddenMarkers: true);
+        private bool NeedsViewNameAndMarkerRepair(ICollection<ElementId> hiddenMarkers) =>
+            hiddenMarkers.Count > 0 || targets.Any(pair =>
+                pair.Value.View.Name != TargetNames[pair.Key] ||
+                TitleOnSheet(pair.Value.View)?.AsString() != TargetNames[pair.Key]);
 
-        private void FixMarkersAndLabels(ViewSheet activeSheet, bool preview, bool revealHiddenMarkers = false)
+        private static Parameter TitleOnSheet(View view) => view.get_Parameter(BuiltInParameter.VIEW_DESCRIPTION);
+
+        // Repair annotations without running the layout solver or changing scales.
+        public void FixViewNamesAndMarkerVisibility(ViewSheet activeSheet)
         {
             if (doc.IsReadOnly || doc.IsModifiable) throw new InvalidOperationException("The project must be editable with no active transaction.");
             if (activeSheet == null || !activeSheet.Document.Equals(doc) || activeSheet.IsPlaceholder)
-                throw new InvalidOperationException("Select an assembly sheet before fixing markers and labels.");
+                throw new InvalidOperationException("Select an assembly sheet before fixing view names and marker visibility.");
             sheet = activeSheet;
             targets = DiscoverTargets();
-            var hiddenMarkers = revealHiddenMarkers ? FindHiddenPlanMarkers() : new List<ElementId>();
+            RepairViewNamesAndMarkerVisibility(FindHiddenPlanMarkers(), preview: false);
+        }
+
+        private void RepairViewNamesAndMarkerVisibility(List<ElementId> hiddenMarkers, bool preview)
+        {
             if (hiddenMarkers.Count == 0) markers = DiscoverMarkers();
             var positions = targets.ToDictionary(p => p.Key, p => ModelOnSheet(p.Value));
             var labels = targets.ToDictionary(p => p.Key, p => Label(p.Value.Port));
@@ -279,7 +326,7 @@ namespace ParallelSystemsPlugin.AutoSheet
                 return ids;
             });
             var annotationIds = targets.ToDictionary(p => p.Key, p => AnnotationIds(p.Value.View));
-            using (var group = new TransactionGroup(doc, "Fix Markers and Labels"))
+            using (var group = new TransactionGroup(doc, "Fix View Names and Marker Visibility"))
             {
                 if (group.Start() != TransactionStatus.Started)
                     throw new InvalidOperationException("Revit could not start the repair transaction group.");
@@ -305,17 +352,16 @@ namespace ParallelSystemsPlugin.AutoSheet
                     using (var transaction = NewTransaction("Fix sheet labels and preserve drawing positions", out var labelFailures))
                     {
                         doc.Regenerate();
-                        var titles = new Dictionary<string, string> { { "plan", "Plan Detail" },
-                            { "left", "Elevation Left" }, { "front", "Elevation Front" }, { "iso", "3D Ortho" } };
                         foreach (var pair in targets)
                         {
                             var target = pair.Value;
-                            var title = target.View.get_Parameter(BuiltInParameter.VIEW_DESCRIPTION);
-                            if (title == null || (title.AsString() != titles[pair.Key] &&
-                                (title.IsReadOnly || !title.Set(titles[pair.Key]))))
+                            string name = TargetNames[pair.Key];
+                            var title = TitleOnSheet(target.View);
+                            if (title == null || (title.AsString() != name &&
+                                (title.IsReadOnly || !title.Set(name))))
                                 throw new InvalidOperationException(target.View.Name + " title on sheet could not be updated.");
-                            if (target.View.Name != titles[pair.Key])
-                                target.View.Name = titles[pair.Key];
+                            if (target.View.Name != name)
+                                target.View.Name = name;
                         }
                         doc.Regenerate();
                         ExtendVerticalTailBelowPlanTitle();
@@ -445,10 +491,8 @@ namespace ParallelSystemsPlugin.AutoSheet
         {
             var placed = sheet.GetAllViewports().Select(id => (Viewport)doc.GetElement(id))
                 .Select(vp => new Target { Port = vp, View = (View)doc.GetElement(vp.ViewId) }).ToList();
-            var names = new Dictionary<string, string> { { "plan", "Plan Detail" }, { "front", "Elevation Front" },
-                { "left", "Elevation Left" }, { "iso", "3D Ortho" } };
             var found = new Dictionary<string, Target>();
-            foreach (var p in names)
+            foreach (var p in TargetNames)
             {
                 var hits = placed.Where(t =>
                 {

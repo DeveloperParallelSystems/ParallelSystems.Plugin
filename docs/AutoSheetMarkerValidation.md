@@ -79,19 +79,20 @@ Use a disposable copy of the restored original sheet
    correction history, crop sizes, scales and viewport locations all roll back.
 7. Test oversized source crops with model and annotation content near the ends;
    shortening must preserve that content and subsequent runs must remain stable.
-8. On a disposable sheet that fits at 1:20, select **1:100** and confirm all
-   four views use that scale. Repeat the run, then switch to **Automatic** and
-   confirm it selects 1:20. Change the sheet number and confirm **Automatic**
-   still selects 1:20. The hidden X marker should stay hidden and end up
-   30 paper mm above the assembly.
+8. On a disposable sheet that fits at 1:20, open the ribbon's **Layout** menu
+   and choose **Layout (1:100)**. Confirm all four views use that scale and no
+   scale dialog appears. Repeat the run, then choose **Layout (Auto)** and confirm
+   it selects 1:20. Change the sheet number and confirm Auto still selects 1:20.
+   The hidden X marker should stay hidden and end up 30 paper mm above the assembly.
 
 The console AutoSheet tests exercise packing and collision detection; they do
 not validate Revit marker graphics or Extensible Storage transaction behavior.
 
-## Dock: Fix Markers and Labels
+## Fix View Names and Marker Visibility
 
-The dock repair action uses checked sheets only. It sets both Title on Sheet and
-the view name to Plan Detail, Elevation Left, Elevation Front and 3D Ortho,
+The ribbon repair updates the active assembly sheet. The dock repair updates
+checked sheets. Both set Title on Sheet and the view name to Plan Detail,
+Elevation Left, Elevation Front and 3D Ortho,
 removing numeric suffixes such as Elevation Left8. Ambiguous or missing views,
 or view names rejected by Revit, fail that sheet without applying partial repairs.
 
@@ -107,9 +108,10 @@ is one Undo action; a failed sheet rolls back while the batch continues.
 In Revit, check the following on disposable sheets:
 
 1. Give all four views numeric suffixes and incorrect Title on Sheet values.
-   Check two sheets, leaving another unchecked. Run Fix Markers and Labels and
-   verify the four displayed titles and view names, and that the unchecked sheet
-   is untouched. Repeat the repair to confirm already-correct names are accepted.
+   Check two sheets, leaving another unchecked. Run **Fix View Names and Marker
+   Visibility** from the dock. Verify the four displayed titles and view names
+   on the checked sheets. Compare the unchecked sheet against its original state.
+   Repeat the repair to confirm already-correct names are accepted.
 2. Record scales, model positions on the sheet, non-Plan title anchors and title
    line lengths beforehand. Verify they are preserved, including when the four
    views have different scales. Confirm the Plan title stays below the
@@ -122,14 +124,22 @@ In Revit, check the following on disposable sheets:
 4. Include a sheet with missing or ambiguous targets, a pinned marker, or a
    read-only incorrect title. Verify it reports failure, retains its original
    state, and does not prevent other selected sheets from completing.
-5. Hide both elevation markers individually in Plan Detail, then run Fix Markers
-   and Labels. Verify that both markers are visible. Undo the repair and verify
+5. Hide both elevation markers individually in Plan Detail, then run **Fix View
+   Names and Marker Visibility** from the ribbon. Verify that both markers are
+   visible. Undo the repair and verify
    that their visibility, labels, crops and correction history are restored
    together. Confirm Layout Sheets still performs its existing full layout
    operation.
 6. On an unmirrored sheet with a Front angular dimension between two detail
    lines, record the arc and text positions. Run the repair and confirm the
    original dimension, value, arc and text placement are preserved.
+7. On separate copies, hide one elevation marker, change a title or add a
+   numeric suffix to a view name, and then combine those changes. Run **Layout
+   (Auto)**, a fixed-scale Layout option, and **Layout without Scaling** from
+   its own ribbon button. Confirm each command corrects the visibility and labels
+   and completes the requested layout. Check that a single Undo restores the
+   previous layout and repair state. For **Layout without Scaling**, compare the
+   drawing positions and scales against the baseline.
 
 These are host integration checks; the console tests cannot exercise the Revit
 API, modeless dock events or the resulting rendered drawings.

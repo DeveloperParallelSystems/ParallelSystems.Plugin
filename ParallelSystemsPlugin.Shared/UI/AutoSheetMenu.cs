@@ -1,5 +1,7 @@
 using Autodesk.Revit.UI;
+using ParallelSystemsPlugin.AutoSheet;
 using ParallelSystemsPlugin.Commands;
+using System;
 using System.Windows;
 using System.Windows.Media;
 
@@ -9,24 +11,34 @@ namespace ParallelSystemsPlugin.UI
     {
         internal static void Build(RibbonPanel panel)
         {
-            var data = new PushButtonData("PS_AutoSheetLayout", "Layout", typeof(App).Assembly.Location,
-                typeof(AutoSheetLayoutCommand).FullName) {
-                AvailabilityClassName = typeof(AutoSheetLayoutAvailability).FullName,
-                ToolTip = "Arrange the active assembly sheet, its section markers and view titles.",
-                LongDescription = "Fits Plan Detail, Elevation Front, Elevation Left and 3D Ortho at 1:10, 1:20, 1:25, 1:50, or 1:100, protects sheet tables and leaves space for dimensions. Requires Revit 2024 or later.",
-                Image = Icon(16), LargeImage = Icon(32)
-            };
-            var layout = (SplitButton)panel.AddItem(new SplitButtonData("PS_AutoSheetLayoutSplit", "Layout"));
-            layout.AddPushButton(data);
-            layout.AddPushButton(new PushButtonData("PS_AutoSheetLayoutWithoutScaling", "Layout without Scaling",
-                typeof(App).Assembly.Location, typeof(AutoSheetLayoutWithoutScalingCommand).FullName)
+            var smallIcon = Icon(16);
+            var largeIcon = Icon(32);
+            var layout = (PulldownButton)panel.AddItem(new PulldownButtonData("PS_AutoSheetLayoutMenu", "Layout")
             {
-                AvailabilityClassName = typeof(AutoSheetLayoutAvailability).FullName,
-                ToolTip = "Fix section markers, crops and view titles while preserving drawing positions and scales.",
-                Image = data.Image,
-                LargeImage = data.LargeImage
+                ToolTip = "Choose a scale and arrange the active assembly sheet.",
+                LongDescription = "Fits Plan Detail, Elevation Front, Elevation Left and 3D Ortho, protects sheet tables and leaves space for dimensions. Requires Revit 2024 or later.",
+                Image = smallIcon,
+                LargeImage = largeIcon
             });
-            layout.IsSynchronizedWithCurrentItem = false;
+            layout.AddPushButton(CreateButton("PS_AutoSheetLayout", "Layout (Auto)",
+                typeof(AutoSheetLayoutCommand), "Arrange the sheet at an automatically selected scale.", smallIcon, largeIcon));
+#if REVIT2024_OR_GREATER
+            foreach (int scale in SheetLayoutService.SupportedScales)
+            {
+                layout.AddPushButton(CreateButton($"PS_AutoSheetLayout{scale}", $"Layout (1:{scale})",
+                    GetScaleCommand(scale), $"Arrange the sheet at 1:{scale}.", smallIcon, largeIcon));
+            }
+#else
+            layout.Enabled = false;
+#endif
+
+            panel.AddItem(CreateButton("PS_AutoSheetLayoutWithoutScaling", "Layout without Scaling",
+                typeof(AutoSheetLayoutWithoutScalingCommand),
+                "Fix section markers, crops and view titles while preserving drawing positions and scales.", smallIcon, largeIcon));
+
+            panel.AddItem(CreateButton("PS_FixViewNamesAndMarkerVisibility", "Fix View Names and Marker Visibility",
+                typeof(FixViewNamesAndMarkerVisibilityCommand),
+                "Restore standard view names and sheet titles and reveal hidden elevation markers in Plan Detail."));
 
             var listData = new PushButtonData("PS_ShowAutoSheetList", "Show Autosheets\nList",
                 typeof(App).Assembly.Location, typeof(ShowAutoSheetListCommand).FullName)
@@ -35,6 +47,29 @@ namespace ParallelSystemsPlugin.UI
             };
             panel.AddItem(listData);
         }
+
+        private static PushButtonData CreateButton(string id, string text, Type command, string toolTip,
+            ImageSource image = null, ImageSource largeImage = null) =>
+            new PushButtonData(id, text, typeof(App).Assembly.Location, command.FullName)
+            {
+                AvailabilityClassName = typeof(AutoSheetLayoutAvailability).FullName,
+                ToolTip = toolTip,
+                Image = image,
+                LargeImage = largeImage
+            };
+
+#if REVIT2024_OR_GREATER
+        private static Type GetScaleCommand(int scale) => scale switch
+        {
+            10 => typeof(AutoSheetLayout10Command),
+            20 => typeof(AutoSheetLayout20Command),
+            25 => typeof(AutoSheetLayout25Command),
+            50 => typeof(AutoSheetLayout50Command),
+            100 => typeof(AutoSheetLayout100Command),
+            _ => throw new ArgumentOutOfRangeException(nameof(scale))
+        };
+#endif
+
         private static ImageSource Icon(int size)
         {
             var drawing = new DrawingGroup();

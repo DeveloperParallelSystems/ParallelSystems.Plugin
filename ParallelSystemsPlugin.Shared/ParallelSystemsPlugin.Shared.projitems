@@ -15,7 +15,7 @@
     <Compile Include="$(MSBuildThisFileDirectory)App.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)AutoSheet\LayoutGeometry.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)AutoSheet\AutoSheetListDock.cs" />
-    <Compile Include="$(MSBuildThisFileDirectory)AutoSheet\AutoSheetLayoutDialog.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)AutoSheet\AutoSheetScalePicker.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)AutoSheet\AutoSheetLayoutBatchHandler.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)AutoSheet\SheetLayoutService.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)AutoSheet\SheetLayoutMarkers.cs" />

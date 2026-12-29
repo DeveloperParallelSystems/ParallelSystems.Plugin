@@ -1,48 +1,61 @@
 using Autodesk.Revit.Attributes;
 using Autodesk.Revit.DB;
 using Autodesk.Revit.UI;
+using ParallelSystemsPlugin.AutoSheet;
 using System;
 using System.Linq;
 
 namespace ParallelSystemsPlugin.Commands
 {
     [Transaction(TransactionMode.Manual)]
-    public sealed class AutoSheetLayoutCommand : IExternalCommand
+    public class AutoSheetLayoutCommand : IExternalCommand
     {
-        public Result Execute(ExternalCommandData commandData, ref string message, ElementSet elements) =>
-            ExecuteLayout(commandData, ref message, withoutScaling: false);
+        protected virtual int? RequestedScale => null;
 
-        internal static Result ExecuteLayout(ExternalCommandData commandData, ref string message, bool withoutScaling)
+        public Result Execute(ExternalCommandData commandData, ref string message, ElementSet elements) =>
+            ExecuteOperation(commandData, ref message, AutoSheetOperation.Layout, RequestedScale);
+
+        internal static Result ExecuteOperation(ExternalCommandData commandData, ref string message,
+            AutoSheetOperation operation, int? requestedScale = null)
         {
             if (!App.IsUserAuthorized) return Result.Cancelled;
 #if REVIT2024_OR_GREATER
-            var doc = commandData.Application.ActiveUIDocument?.Document;
+            var uiDoc = commandData.Application.ActiveUIDocument;
+            var doc = uiDoc?.Document;
+            string title = operation switch
+            {
+                AutoSheetOperation.LayoutWithoutScaling => "Layout without Scaling",
+                AutoSheetOperation.FixViewNamesAndMarkerVisibility => "Fix View Names and Marker Visibility",
+                _ => "AutoSheet Layout"
+            };
             if (!(doc?.ActiveView is ViewSheet sheet))
             {
-                TaskDialog.Show("AutoSheet Layout", "Open the assembly sheet you want to arrange.");
+                TaskDialog.Show(title, "Open the assembly sheet you want to update.");
                 return Result.Cancelled;
             }
             try
             {
-                var service = new AutoSheet.SheetLayoutService(doc);
+                var service = new SheetLayoutService(doc);
                 const string review = "Check the section head and tail graphics before detailing. Undo restores the previous layout.";
-                if (withoutScaling)
+                if (operation == AutoSheetOperation.FixViewNamesAndMarkerVisibility)
                 {
-                    service.RunWithoutScaling(sheet);
-                    commandData.Application.ActiveUIDocument.RefreshActiveView();
-                    TaskDialog.Show("Layout without Scaling", $"Sheet {sheet.SheetNumber} updated.\n\n" + review);
+                    service.FixViewNamesAndMarkerVisibility(sheet);
+                    uiDoc.RefreshActiveView();
+                    TaskDialog.Show(title, $"Sheet {sheet.SheetNumber} repaired.\n\n" + review);
                     return Result.Succeeded;
                 }
-
-                var dialog = new AutoSheet.AutoSheetLayoutDialog(
-                    commandData.Application.MainWindowHandle, sheet.SheetNumber);
-                if (dialog.ShowDialog() != true) return Result.Cancelled;
-
-                var result = service.Run(sheet, dialog.RequestedScale);
-                commandData.Application.ActiveUIDocument.RefreshActiveView();
+                if (operation == AutoSheetOperation.LayoutWithoutScaling)
+                {
+                    service.RunWithoutScaling(sheet);
+                    uiDoc.RefreshActiveView();
+                    TaskDialog.Show(title, $"Sheet {sheet.SheetNumber} updated.\n\n" + review);
+                    return Result.Succeeded;
+                }
+                var result = service.Run(sheet, requestedScale);
+                uiDoc.RefreshActiveView();
                 if (result.RepairedAtCurrentScales)
                 {
-                    new TaskDialog("AutoSheet Layout")
+                    new TaskDialog(title)
                     {
                         MainInstruction = $"Sheet {result.SheetNumber} repaired at its current scales.",
                         MainContent = review,
@@ -52,7 +65,7 @@ namespace ParallelSystemsPlugin.Commands
                 }
                 else
                 {
-                    TaskDialog.Show("AutoSheet Layout", $"Sheet {result.SheetNumber} arranged at 1:{result.Scale}.\n\n"
+                    TaskDialog.Show(title, $"Sheet {result.SheetNumber} arranged at 1:{result.Scale}.\n\n"
                         + $"Views lowered {result.LoweredMillimetres:0.#} mm for dimensioning space.\n" + review);
                 }
                 return Result.Succeeded;
@@ -60,7 +73,7 @@ namespace ParallelSystemsPlugin.Commands
             catch (Exception error)
             {
                 message = error.Message;
-                TaskDialog.Show("AutoSheet Layout", message);
+                TaskDialog.Show(title, message);
                 return Result.Failed;
             }
 #else
@@ -71,10 +84,47 @@ namespace ParallelSystemsPlugin.Commands
     }
 
     [Transaction(TransactionMode.Manual)]
+    public sealed class AutoSheetLayout10Command : AutoSheetLayoutCommand
+    {
+        protected override int? RequestedScale => 10;
+    }
+
+    [Transaction(TransactionMode.Manual)]
+    public sealed class AutoSheetLayout20Command : AutoSheetLayoutCommand
+    {
+        protected override int? RequestedScale => 20;
+    }
+
+    [Transaction(TransactionMode.Manual)]
+    public sealed class AutoSheetLayout25Command : AutoSheetLayoutCommand
+    {
+        protected override int? RequestedScale => 25;
+    }
+
+    [Transaction(TransactionMode.Manual)]
+    public sealed class AutoSheetLayout50Command : AutoSheetLayoutCommand
+    {
+        protected override int? RequestedScale => 50;
+    }
+
+    [Transaction(TransactionMode.Manual)]
+    public sealed class AutoSheetLayout100Command : AutoSheetLayoutCommand
+    {
+        protected override int? RequestedScale => 100;
+    }
+
+    [Transaction(TransactionMode.Manual)]
     public sealed class AutoSheetLayoutWithoutScalingCommand : IExternalCommand
     {
         public Result Execute(ExternalCommandData commandData, ref string message, ElementSet elements) =>
-            AutoSheetLayoutCommand.ExecuteLayout(commandData, ref message, withoutScaling: true);
+            AutoSheetLayoutCommand.ExecuteOperation(commandData, ref message, AutoSheetOperation.LayoutWithoutScaling);
+    }
+
+    [Transaction(TransactionMode.Manual)]
+    public sealed class FixViewNamesAndMarkerVisibilityCommand : IExternalCommand
+    {
+        public Result Execute(ExternalCommandData commandData, ref string message, ElementSet elements) =>
+            AutoSheetLayoutCommand.ExecuteOperation(commandData, ref message, AutoSheetOperation.FixViewNamesAndMarkerVisibility);
     }
 
     public sealed class AutoSheetLayoutAvailability : IExternalCommandAvailability

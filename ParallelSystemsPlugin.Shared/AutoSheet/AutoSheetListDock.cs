@@ -226,7 +226,7 @@ namespace ParallelSystemsPlugin.AutoSheet
                 Header = "Layout without Scaling",
                 ToolTip = "Fix section markers, crops and view titles while preserving drawing positions and scales."
             };
-            withoutScaling.Click += (sender, args) => QueueBatch(AutoSheetBatchOperation.LayoutWithoutScaling);
+            withoutScaling.Click += (sender, args) => QueueBatch(AutoSheetOperation.LayoutWithoutScaling);
             layoutMenu.Items.Add(withoutScaling);
             layoutOptions.ContextMenu = layoutMenu;
             layoutOptions.Click += (sender, args) => layoutMenu.IsOpen = true;
@@ -243,19 +243,19 @@ namespace ParallelSystemsPlugin.AutoSheet
                 Background = layoutBackground,
                 BorderBrush = layoutBorder
             };
-            layoutButton.Click += (sender, args) => QueueBatch(AutoSheetBatchOperation.Layout);
+            layoutButton.Click += (sender, args) => QueueBatch(AutoSheetOperation.Layout);
             layoutButtons.Children.Add(layoutButton);
             footer.Children.Add(layoutButtons);
             var fixButton = new Button
             {
-                Content = "Fix Markers and Labels",
+                Content = "Fix View Names and Marker Visibility",
                 HorizontalAlignment = HorizontalAlignment.Stretch,
                 Margin = new Thickness(0, 6, 0, 0),
                 Padding = new Thickness(10, 7, 10, 7),
                 Foreground = textColor,
                 Background = Brushes.White
             };
-            fixButton.Click += (sender, args) => QueueBatch(AutoSheetBatchOperation.FixMarkersAndLabels);
+            fixButton.Click += (sender, args) => QueueBatch(AutoSheetOperation.FixViewNamesAndMarkerVisibility);
             footer.Children.Add(fixButton);
             DockPanel.SetDock(footer, Dock.Bottom);
             _sheetControls.Children.Add(footer);
@@ -553,7 +553,7 @@ namespace ParallelSystemsPlugin.AutoSheet
             checkBox.IsChecked = hasChecked && hasUnchecked ? (bool?)null : hasChecked;
         }
 
-        private void QueueBatch(AutoSheetBatchOperation operation)
+        private void QueueBatch(AutoSheetOperation operation)
         {
             if (_batchRunning) return;
             if (_document == null || !_document.IsValidObject)
@@ -574,7 +574,7 @@ namespace ParallelSystemsPlugin.AutoSheet
 
             int? requestedScale = null;
 #if REVIT2024_OR_GREATER
-            if (operation == AutoSheetBatchOperation.Layout) requestedScale = _scalePicker.RequestedScale;
+            if (operation == AutoSheetOperation.Layout) requestedScale = _scalePicker.RequestedScale;
 #endif
             if (!_handler.TryQueue(_document, selectedSheets, operation, requestedScale, _stopOnError.IsChecked == true))
             {

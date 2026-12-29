@@ -6,11 +6,11 @@ using System.Linq;
 
 namespace ParallelSystemsPlugin.AutoSheet
 {
-    internal enum AutoSheetBatchOperation
+    internal enum AutoSheetOperation
     {
         Layout,
         LayoutWithoutScaling,
-        FixMarkersAndLabels
+        FixViewNamesAndMarkerVisibility
     }
 
     internal sealed class AutoSheetLayoutItemResult
@@ -32,7 +32,7 @@ namespace ParallelSystemsPlugin.AutoSheet
         internal event Action<int, int, int> Completed;
 
         internal bool TryQueue(Document document, IList<(ElementId Id, string SheetNumber)> sheets,
-            AutoSheetBatchOperation operation, int? requestedScale, bool stopOnError)
+            AutoSheetOperation operation, int? requestedScale, bool stopOnError)
         {
             lock (_sync)
             {
@@ -118,21 +118,21 @@ namespace ParallelSystemsPlugin.AutoSheet
                 var service = new SheetLayoutService(request.Document);
                 switch (request.Operation)
                 {
-                    case AutoSheetBatchOperation.Layout:
+                    case AutoSheetOperation.Layout:
                         var layout = service.Run(sheet, request.RequestedScale);
                         item.Message = layout.RepairedAtCurrentScales
-                            ? "Layout could not fit the sheet. Markers and labels repaired at the current scales."
+                            ? "Layout could not fit the sheet. View names and marker visibility repaired at the current scales."
                             : $"Laid out at 1:{layout.Scale}.";
                         if (layout.RepairedAtCurrentScales)
                             item.Details = string.Join(Environment.NewLine, layout.Attempts.Distinct());
                         break;
-                    case AutoSheetBatchOperation.LayoutWithoutScaling:
+                    case AutoSheetOperation.LayoutWithoutScaling:
                         service.RunWithoutScaling(sheet);
                         item.Message = "Updated markers, crops and titles at the current scales.";
                         break;
-                    case AutoSheetBatchOperation.FixMarkersAndLabels:
-                        service.FixMarkersAndLabels(sheet);
-                        item.Message = "Markers and labels fixed.";
+                    case AutoSheetOperation.FixViewNamesAndMarkerVisibility:
+                        service.FixViewNamesAndMarkerVisibility(sheet);
+                        item.Message = "View names and marker visibility fixed.";
                         break;
                     default:
                         throw new InvalidOperationException("Unknown AutoSheets batch operation.");
@@ -154,7 +154,7 @@ namespace ParallelSystemsPlugin.AutoSheet
         private sealed class BatchRequest
         {
             internal BatchRequest(Document document, List<(ElementId Id, string SheetNumber)> sheets,
-                AutoSheetBatchOperation operation, int? requestedScale, bool stopOnError)
+                AutoSheetOperation operation, int? requestedScale, bool stopOnError)
             {
                 Document = document;
                 Sheets = sheets;
@@ -165,7 +165,7 @@ namespace ParallelSystemsPlugin.AutoSheet
 
             internal Document Document { get; }
             internal List<(ElementId Id, string SheetNumber)> Sheets { get; }
-            internal AutoSheetBatchOperation Operation { get; }
+            internal AutoSheetOperation Operation { get; }
             internal int? RequestedScale { get; }
             internal bool StopOnError { get; }
         }
