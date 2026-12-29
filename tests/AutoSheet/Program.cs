@@ -92,9 +92,21 @@ internal static class Program
             PlanMarkerEndOverlaps(dimensionNearHead, 0, 10, 2, 2) &&
             !PlanMarkerEndOverlaps(dimensionNearHead, 0, 10, 2, .5),
             "The vertical head's inward reach determines clearance above a dimension");
-        Check(PlanMarkerRightHeadGoal(3, 1, .5) == 3.5 &&
-            PlanMarkerRightHeadGoal(1, 3, .5) == 3.5,
-            "The horizontal head extends one head width past the model or rightmost dimension");
+        Check(!PlanMarkerEndOverlaps(new LayoutRect(2, 7, 3, 8 + 1e-9), 0, 10, 2, 2),
+            "A dimension touching the padded head clearance counts as clear");
+        Check(PlanMarkerCutForGap(3, 1, 3, .5) == 2 &&
+            PlanMarkerCutForGap(3, 1, 1.5, .5) == 1.5,
+            "The vertical cut halves the body gap within the obstacle clearance limit");
+        Check(PlanMarkerRightHeadGoal(3, 1, .5) == 3.25 &&
+            PlanMarkerRightHeadGoal(1, 3, .5) == 3.25,
+            "The horizontal head extends half a head width past the model or rightmost dimension");
+        Check(FrontCropOrientation(0, 12) == (false, false) &&
+            FrontCropOrientation(-12, 0) == (true, true), "Front crops on one side have a definite orientation");
+        Check(FrontCropOrientation(-.247169, 11.752831) == (null, false) &&
+            FrontCropOrientation(-1.476378, 10.523622) == (null, false) &&
+            FrontCropOrientation(-10.523622, 1.476378) == (null, true),
+            "Front crops on sheets 394 and 395 allow a limited overhang on either side of the origin");
+        Check(FrontCropOrientation(-3, 9) == (null, null), "A substantial Front crop overlap remains ambiguous");
         Console.WriteLine("AutoSheet geometry regression tests passed.");
     }
 }

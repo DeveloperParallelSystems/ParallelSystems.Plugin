@@ -37,6 +37,9 @@ namespace ParallelSystemsPlugin.AutoSheet
     {
         private const double DefaultLabelGap = 5.0;
         private static readonly int[] AutomaticScales = { 20, 25, 10, 50, 100 };
+        private static readonly string[] PlanMarkerRoles = { "left", "front" };
+        private static readonly BuiltInCategory[] SectionMarkerCategories =
+            { BuiltInCategory.OST_Viewers, BuiltInCategory.OST_Sections, BuiltInCategory.OST_ReferenceViewer };
         internal static IReadOnlyList<int> SupportedScales { get; } =
             Array.AsReadOnly(AutomaticScales.OrderBy(scale => scale).ToArray());
 
@@ -255,16 +258,18 @@ namespace ParallelSystemsPlugin.AutoSheet
         }
 
         // Repair annotations without running the layout solver or changing scales.
-        public void FixMarkersAndLabels(ViewSheet activeSheet) => FixMarkersAndLabels(activeSheet, false);
+        public void FixMarkersAndLabels(ViewSheet activeSheet) =>
+            FixMarkersAndLabels(activeSheet, preview: false, revealHiddenMarkers: true);
 
-        private void FixMarkersAndLabels(ViewSheet activeSheet, bool preview)
+        private void FixMarkersAndLabels(ViewSheet activeSheet, bool preview, bool revealHiddenMarkers = false)
         {
             if (doc.IsReadOnly || doc.IsModifiable) throw new InvalidOperationException("The project must be editable with no active transaction.");
             if (activeSheet == null || !activeSheet.Document.Equals(doc) || activeSheet.IsPlaceholder)
                 throw new InvalidOperationException("Select an assembly sheet before fixing markers and labels.");
             sheet = activeSheet;
-            targets = DiscoverTargets(true);
-            markers = DiscoverMarkers();
+            targets = DiscoverTargets();
+            var hiddenMarkers = revealHiddenMarkers ? FindHiddenPlanMarkers() : new List<ElementId>();
+            if (hiddenMarkers.Count == 0) markers = DiscoverMarkers();
             var positions = targets.ToDictionary(p => p.Key, p => ModelOnSheet(p.Value));
             var labels = targets.ToDictionary(p => p.Key, p => Label(p.Value.Port));
             var scales = targets.ToDictionary(p => p.Key, p => p.Value.View.Scale);
@@ -280,6 +285,17 @@ namespace ParallelSystemsPlugin.AutoSheet
                     throw new InvalidOperationException("Revit could not start the repair transaction group.");
                 try
                 {
+                    if (hiddenMarkers.Count > 0)
+                    {
+                        var plan = targets["plan"].View;
+                        using (var transaction = NewTransaction("Show elevation section markers in Plan Detail", out var visibilityFailures))
+                        {
+                            plan.UnhideElements(hiddenMarkers);
+                            Commit(transaction, visibilityFailures);
+                        }
+                        markers = DiscoverMarkers();
+                        annotationIds["plan"].UnionWith(AnnotationIds(plan));
+                    }
                     using (var transaction = NewTransaction("Fix section markers", out var markerFailures))
                     {
                         MoveHiddenPlanCut(scales["left"]);
@@ -425,7 +441,7 @@ namespace ParallelSystemsPlugin.AutoSheet
                 : $"Revit rejected '{name}'.\n{details}");
         }
 
-        private Dictionary<string, Target> DiscoverTargets(bool allowNumericSuffix = false)
+        private Dictionary<string, Target> DiscoverTargets()
         {
             var placed = sheet.GetAllViewports().Select(id => (Viewport)doc.GetElement(id))
                 .Select(vp => new Target { Port = vp, View = (View)doc.GetElement(vp.ViewId) }).ToList();
@@ -437,10 +453,9 @@ namespace ParallelSystemsPlugin.AutoSheet
                 var hits = placed.Where(t =>
                 {
                     string name = t.View.Name.Trim();
-                    if (string.Equals(name, p.Value, StringComparison.OrdinalIgnoreCase)) return true;
-                    return allowNumericSuffix && name.StartsWith(p.Value, StringComparison.OrdinalIgnoreCase)
-                        && name.Substring(p.Value.Length).Trim().Length > 0
-                        && name.Substring(p.Value.Length).Trim().All(c => c >= '0' && c <= '9');
+                    if (!name.StartsWith(p.Value, StringComparison.OrdinalIgnoreCase)) return false;
+                    var suffix = name.Substring(p.Value.Length).Trim();
+                    return suffix.All(c => c >= '0' && c <= '9');
                 }).ToList();
                 if (hits.Count != 1) throw new InvalidOperationException($"Expected one placed view named '{p.Value}'; found {hits.Count}.");
                 var t = hits[0];
@@ -453,24 +468,63 @@ namespace ParallelSystemsPlugin.AutoSheet
         }
         private static long Id(ElementId id) => id?.Value ?? -1;
         private static bool MarkerCategory(Element e) => e != null && !(e is View) && e.Category != null &&
-            (Id(e.Category.Id) == (long)BuiltInCategory.OST_Viewers || Id(e.Category.Id) == (long)BuiltInCategory.OST_Sections ||
-             Id(e.Category.Id) == (long)BuiltInCategory.OST_ReferenceViewer);
+            SectionMarkerCategories.Any(category => Id(e.Category.Id) == (long)category);
         private ElementId LinkedView(Element e)
         {
             try { return ReferenceableViewUtils.GetReferencedViewId(doc, e.Id); }
             catch (Autodesk.Revit.Exceptions.ArgumentException) { return ElementId.InvalidElementId; }
         }
+        private static bool MatchesMarkerName(Element marker, View source) =>
+            string.Equals(marker.Name.Trim(), source.Name.Trim(), StringComparison.OrdinalIgnoreCase);
+
+        private List<Element> VisiblePlanMarkers(View plan) => Visible(plan).Where(e => MarkerCategory(e) &&
+            !e.IsHidden(plan) && e.CanBeHidden(plan) && e.get_BoundingBox(plan) != null).ToList();
+
+        private List<ElementId> FindHiddenPlanMarkers()
+        {
+            var plan = targets["plan"].View;
+            var visible = VisiblePlanMarkers(plan);
+            var hidden = new List<ElementId>();
+            foreach (string role in PlanMarkerRoles)
+            {
+                var source = targets[role].View;
+                if (!(source is ViewSection) || visible.Any(e => MatchesMarkerName(e, source))) continue;
+
+                bool IsHiddenCandidate(Element e) => MarkerCategory(e) && MatchesMarkerName(e, source) &&
+                    e.IsHidden(plan) && e.CanBeHidden(plan);
+
+                var paired = doc.GetElement(new ElementId(Id(source.Id) - 1));
+                if (IsHiddenCandidate(paired))
+                {
+                    var linked = LinkedView(paired);
+                    // Revit's original assembly section markers can lack an explicit reference.
+                    if (linked == source.Id || linked == ElementId.InvalidElementId)
+                    {
+                        hidden.Add(paired.Id);
+                        continue;
+                    }
+                }
+
+                using (var collector = new FilteredElementCollector(doc)
+                    .WherePasses(new ElementMulticategoryFilter(SectionMarkerCategories)).WhereElementIsNotElementType())
+                {
+                    var linked = collector.Where(e => IsHiddenCandidate(e) && LinkedView(e) == source.Id).Take(2).ToList();
+                    if (linked.Count == 1) hidden.Add(linked[0].Id);
+                }
+            }
+            return hidden;
+        }
+
         private List<Marker> DiscoverMarkers()
         {
             var plan = targets["plan"].View;
-            var all = Visible(plan).Where(MarkerCategory).ToList();
+            var all = VisiblePlanMarkers(plan);
             var found = new List<Marker>();
-            foreach (string role in new[] { "left", "front" })
+            foreach (string role in PlanMarkerRoles)
             {
                 var source = targets[role].View;
                 if (!(source is ViewSection)) throw new InvalidOperationException(source.Name + " must be a source section/detail view.");
-                var candidates = all.Where(e => string.Equals(e.Name.Trim(), source.Name.Trim(), StringComparison.OrdinalIgnoreCase)
-                    && !e.IsHidden(plan) && e.CanBeHidden(plan) && Bounds(e.get_BoundingBox(plan), plan) != null).ToList();
+                var candidates = all.Where(e => MatchesMarkerName(e, source)).ToList();
                 var linked = candidates.Where(e => LinkedView(e) == source.Id).ToList();
                 var eligible = linked.Count > 0 ? linked : candidates;
                 if (eligible.Count != 1) throw new InvalidOperationException("Cannot uniquely identify the original " + source.Name + " marker in Plan Detail.");

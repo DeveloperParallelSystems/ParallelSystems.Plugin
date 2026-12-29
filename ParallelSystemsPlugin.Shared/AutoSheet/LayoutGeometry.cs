@@ -49,6 +49,20 @@ namespace ParallelSystemsPlugin.AutoSheet
         internal static double Mm(double value) => value / 304.8;
         internal const double PlanMarkerGapMm = .9;
         internal const double PlanMarkerToleranceMm = .03;
+
+        internal static (bool? Strict, bool? WithOverhang) FrontCropOrientation(double minimum, double maximum)
+        {
+            double width = maximum - minimum;
+            return (Mirrored(Math.Min(Mm(10), width / 10)), Mirrored(width * .15));
+
+            bool? Mirrored(double tolerance)
+            {
+                if (maximum <= tolerance && minimum < -tolerance) return true;
+                if (minimum >= -tolerance && maximum > tolerance) return false;
+                return null;
+            }
+        }
+
         // Inputs are coordinates in Plan Detail model feet, not sheet feet.
         // Include the symbol's overhang toward the model as well as its cut line.
         internal static double PlanMarkerTargetCut(double obstacleEdge, double markerEdge, double cut,
@@ -65,12 +79,18 @@ namespace ParallelSystemsPlugin.AutoSheet
         }
 
         internal static bool PlanMarkerEndOverlaps(LayoutRect obstacle, double tail, double head, double reach,
-            double headInward) =>
-            (obstacle.Y1 > tail - reach && obstacle.Y0 < tail + reach) ||
-            (obstacle.Y1 > head - headInward && obstacle.Y0 < head + reach);
+            double headInward)
+        {
+            const double tolerance = 1e-7;
+            return (obstacle.Y1 > tail - reach + tolerance && obstacle.Y0 < tail + reach - tolerance) ||
+                (obstacle.Y1 > head - headInward + tolerance && obstacle.Y0 < head + reach - tolerance);
+        }
+
+        internal static double PlanMarkerCutForGap(double edge, double referenceCut, double limit, double factor) =>
+            Math.Min(edge - (edge - referenceCut) * factor, limit);
 
         internal static double PlanMarkerRightHeadGoal(double modelRight, double dimensionRight, double headWidth) =>
-            Math.Max(modelRight, dimensionRight) + headWidth;
+            Math.Max(modelRight, dimensionRight) + headWidth * .5;
         internal static List<LayoutPart> Translate(IEnumerable<LayoutPart> parts, double x, double y) =>
             parts.Select(p => new LayoutPart(p.Name, p.Bounds.Move(x, y))).ToList();
         internal static bool Collides(IEnumerable<LayoutPart> a, IEnumerable<LayoutPart> b, double gap) =>

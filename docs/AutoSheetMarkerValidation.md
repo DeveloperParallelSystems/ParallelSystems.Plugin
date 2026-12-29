@@ -10,14 +10,18 @@ section origin, projected onto the Plan Detail horizontal axis. The assembly
 sheet convention places the original crop to the right of the origin and the
 mirrored crop to its left. Layout mirrors an original Front marker and preserves
 an already-mirrored one, including legacy and manual mirrors. Left keeps its
-orientation. A crop that extends substantially on both sides of the origin uses
-the saved correction record. If the crop is ambiguous and there is no record,
-marker preparation rolls back and reports that it could not determine orientation.
+orientation. When a crop crosses the origin beyond the strict tolerance,
+AutoSheet uses the saved correction record when available. Without a record,
+it accepts an overhang of up to 15% of the crop width when the visible model
+lies entirely on the dominant side. Marker preparation rolls back when neither
+check establishes the orientation.
 
 The correction record is stored on the Front marker using Extensible Storage.
 Undo, preview and failed transactions roll back both the changes and the record.
 When mirroring shifts the Front view origin, layout restores its view-owned
-detail curves to their original position relative to the model.
+detail curves to their original position relative to the model. Curves with
+the same displacement move together so Revit preserves the placement of angular
+dimensions that reference them.
 
 Both source crops are shortened against their visible content at every candidate
 scale, before crossing tails are extended and before fitting. The minimum crop
@@ -31,12 +35,13 @@ model, visible tags (including leaders), and dimensions. Placement normally
 targets 0.93 paper mm to allow 0.03 mm for numerical settling. For tags safely
 between the horizontal marker's end symbols, layout uses 80% of the usual
 distance from the tag to the cut line. Layout uses the full marker graphics
-clearance for tags near either horizontal end. The vertical marker targets 80%
-of the usual distance from the model to the cut line. Layout raises its head
+clearance for tags near either horizontal end. The vertical marker targets half
+the standard clearance, measured from its cut line to the nearer edge of the
+model or dimensions. Layout raises its head
 only as far as needed to clear the highest visible dimension, using the inward
-reach of the section-head family. The horizontal head extends one head width
+reach of the section-head family. The horizontal head extends half a head width
 past the rightmost edge of the model or visible dimensions. The horizontal
-tail keeps its position wherever it already meets the crossing clearance.
+tail targets 8 paper mm past the crossing, with a 7 paper mm minimum.
 Geometry and annotations alongside an end symbol still constrain placement.
 Bounds are remeasured after crop shortening and checked after transaction
 commits and final placement. This clearance rule does not apply to the hidden X
@@ -90,10 +95,12 @@ the view name to Plan Detail, Elevation Left, Elevation Front and 3D Ortho,
 removing numeric suffixes such as Elevation Left8. Ambiguous or missing views,
 or view names rejected by Revit, fail that sheet without applying partial repairs.
 
-It reuses marker preparation at the existing Plan Detail scale and hidden X
-preparation at the existing Elevation Left scale. It preserves hidden/category
-visibility, all four scales, visible content IDs, drawing bounds on the sheet,
-other title anchors and title line lengths. Crop-induced projection shifts are
+It reveals individually hidden Elevation Left and Elevation Front markers in
+Plan Detail when the corresponding visible marker is missing. It reuses marker
+preparation at the existing Plan Detail scale and hidden X preparation at the
+existing Elevation Left scale. It preserves other visibility settings, all four
+scales, visible content IDs, drawing bounds on the sheet, other title anchors
+and title line lengths. Crop-induced projection shifts are
 compensated before anchoring only the Plan Detail label. Each successful sheet
 is one Undo action; a failed sheet rolls back while the batch continues.
 
@@ -115,9 +122,14 @@ In Revit, check the following on disposable sheets:
 4. Include a sheet with missing or ambiguous targets, a pinned marker, or a
    read-only incorrect title. Verify it reports failure, retains its original
    state, and does not prevent other selected sheets from completing.
-5. Undo a successful repair and verify labels, marker/crop changes and correction
-   history are restored together. Confirm Layout Sheets still performs its
-   existing full layout operation.
+5. Hide both elevation markers individually in Plan Detail, then run Fix Markers
+   and Labels. Verify that both markers are visible. Undo the repair and verify
+   that their visibility, labels, crops and correction history are restored
+   together. Confirm Layout Sheets still performs its existing full layout
+   operation.
+6. On an unmirrored sheet with a Front angular dimension between two detail
+   lines, record the arc and text positions. Run the repair and confirm the
+   original dimension, value, arc and text placement are preserved.
 
 These are host integration checks; the console tests cannot exercise the Revit
 API, modeless dock events or the resulting rendered drawings.

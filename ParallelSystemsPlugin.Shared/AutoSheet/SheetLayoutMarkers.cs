@@ -10,10 +10,12 @@ namespace ParallelSystemsPlugin.AutoSheet
 {
     public sealed partial class SheetLayoutService
     {
-        private const double PlanMarkerTailPastCrossingMm = 16;
+        private const double VerticalMarkerTailPastCrossingMm = 16;
+        private const double HorizontalMarkerTailPastCrossingMm = 8;
         private const double PlanMarkerTailToleranceMm = 1;
         private const double PlanTitleClearanceMm = 3;
         private const double MarkerAnnotationClearanceFactor = .8;
+        private const double VerticalMarkerBodyGapFactor = .5;
 
         private double CutCoordinate(Marker marker)
         {
@@ -63,31 +65,41 @@ namespace ParallelSystemsPlugin.AutoSheet
             return entity.IsValid() && entity.Get<bool>(schema.GetField("Applied"));
         }
 
-        private static bool? FrontMarkerMirrored(View source, View plan)
+        private static (bool? Strict, bool? WithOverhang) FrontMarkerCropOrientation(View source, View plan)
         {
             var crop = source.CropBox ?? throw new InvalidOperationException(source.Name + " has no source crop.");
             var axis = plan.RightDirection.Normalize();
             var origin = source.Origin;
             double first = (crop.Transform.OfPoint(new XYZ(crop.Min.X, 0, 0)) - origin).DotProduct(axis);
             double second = (crop.Transform.OfPoint(new XYZ(crop.Max.X, 0, 0)) - origin).DotProduct(axis);
-            double min = Math.Min(first, second);
-            double max = Math.Max(first, second);
-
             // The original assembly Front crop extends right from the section origin in
             // Plan Detail. Mirroring moves the origin to the other end of the crop.
-            // Allow for small overlaps from crop edits without guessing on a straddling crop.
-            double tolerance = Math.Min(Mm(10), (max - min) / 10);
-            if (max <= tolerance && min < -tolerance) return true;
-            if (min >= -tolerance && max > tolerance) return false;
-            return null;
+            return FrontCropOrientation(Math.Min(first, second), Math.Max(first, second));
+        }
+
+        private bool ModelConfirmsFrontOrientation(View source, View plan, bool mirrored)
+        {
+            double alignment = source.RightDirection.Normalize().DotProduct(plan.RightDirection.Normalize());
+            if (Math.Abs(alignment) < .999) return false;
+            var bounds = MeasureModelBounds(source, out _);
+            bool modelOnSourceLeft = mirrored != (alignment < 0);
+            double tolerance = Mm(10);
+            return bounds.Count > 0 && (modelOnSourceLeft
+                ? bounds.All(b => b.X1 < -tolerance)
+                : bounds.All(b => b.X0 > tolerance));
         }
 
         private void OrientFrontMarker(Marker front, View plan)
         {
-            bool? mirrored = FrontMarkerMirrored(front.Source, plan);
+            var orientation = FrontMarkerCropOrientation(front.Source, plan);
+            bool? mirrored = orientation.Strict;
             bool recorded = FrontCorrectionApplied(front);
             if (!mirrored.HasValue && !recorded)
-                throw new InvalidOperationException(front.Source.Name + " marker orientation could not be determined from its crop.");
+            {
+                if (!orientation.WithOverhang.HasValue || !ModelConfirmsFrontOrientation(front.Source, plan, orientation.WithOverhang.Value))
+                    throw new InvalidOperationException(front.Source.Name + " marker orientation could not be determined from its crop.");
+                mirrored = orientation.WithOverhang;
+            }
 
             if (mirrored == false)
             {
@@ -107,7 +119,7 @@ namespace ParallelSystemsPlugin.AutoSheet
                 doc.Regenerate();
                 RestoreFrontDetailCurves(front.Source, detailAnchors);
                 EnsureContent(front.Source, frontModels, frontAnnotations);
-                if (FrontMarkerMirrored(front.Source, plan) != true)
+                if (FrontMarkerCropOrientation(front.Source, plan).WithOverhang != true)
                     throw new InvalidOperationException(front.Source.Name + " marker orientation could not be verified after mirroring.");
             }
 
@@ -137,12 +149,21 @@ namespace ParallelSystemsPlugin.AutoSheet
                 var shift = detail.Anchor - DetailCurveAnchor(detail.Curve);
                 return shift - normal * shift.DotProduct(normal);
             }
+            var moves = new List<(XYZ Shift, List<ElementId> Ids)>();
             foreach (var detail in details)
             {
                 var shift = Drift(detail);
-                if (shift.GetLength() > 1e-7)
-                    ElementTransformUtils.MoveElement(doc, detail.Curve.Id, shift);
+                if (shift.GetLength() <= 1e-7) continue;
+                var matching = moves.Find(move => move.Shift.DistanceTo(shift) <= 1e-7);
+                if (matching.Ids == null)
+                    moves.Add((shift, new List<ElementId> { detail.Curve.Id }));
+                else
+                    matching.Ids.Add(detail.Curve.Id);
             }
+            // A joint move keeps dimension references in the same relative position
+            // throughout the operation, preserving the angular dimension arc.
+            foreach (var move in moves)
+                ElementTransformUtils.MoveElements(doc, move.Ids, move.Shift);
             doc.Regenerate();
             double tolerance = Mm(.1 * source.Scale);
             foreach (var detail in details)
@@ -218,6 +239,7 @@ namespace ParallelSystemsPlugin.AutoSheet
             double tail, double head, double headInward, double cut, double clearance)
         {
             double reach = VerticalMarkerSymbolReach(bounds, tail, head) + clearance;
+            double bodyEdge = geometry.X0;
             double referenceCut = PlanMarkerTargetCut(geometry.X0, bounds.X1, cut, clearance);
             double limit = PlanMarkerEndOverlaps(geometry, tail, head, reach, headInward + clearance)
                 ? referenceCut
@@ -226,6 +248,7 @@ namespace ParallelSystemsPlugin.AutoSheet
             {
                 double gap = annotation.IsDimension ? clearance * MarkerAnnotationClearanceFactor : clearance;
                 var obstacle = annotation.Bounds;
+                if (annotation.IsDimension) bodyEdge = Math.Min(bodyEdge, obstacle.X0);
                 double symbolCut = PlanMarkerTargetCut(obstacle.X0, bounds.X1, cut, gap);
                 referenceCut = Math.Min(referenceCut, symbolCut);
                 double obstacleLimit = PlanMarkerEndOverlaps(obstacle, tail, head, reach, headInward + clearance)
@@ -233,8 +256,7 @@ namespace ParallelSystemsPlugin.AutoSheet
                     : obstacle.X0 - gap;
                 limit = Math.Min(limit, obstacleLimit);
             }
-            double target = geometry.X0 - (geometry.X0 - referenceCut) * MarkerAnnotationClearanceFactor;
-            return Math.Min(target, limit);
+            return PlanMarkerCutForGap(bodyEdge, referenceCut, limit, VerticalMarkerBodyGapFactor);
         }
 
         private double VerticalMarkerHeadGoal(View plan, LayoutRect geometry, double headInward, double clearance)
@@ -328,8 +350,7 @@ namespace ParallelSystemsPlugin.AutoSheet
                 EnsureContent(m.Source, ids, annotations);
                 // Recompute at the trial scale even on an already arranged sheet.
                 // Otherwise old crop widths/tail extensions inflate the fit bounds.
-                bool? preserveMinimumX = m.Vertical ? null : TailExtent(m).minimumSide;
-                TryTrimCrop(m.Source, scale, ids, annotations, preserveMinimumX);
+                TryTrimCrop(m.Source, scale, ids, annotations);
                 // Cropping can change the measured symbol bounds. Settle the gap
                 // before computing the crossing-tail extents and sheet footprint.
                 AlignPlanMarker(m, scale);
@@ -337,8 +358,8 @@ namespace ParallelSystemsPlugin.AutoSheet
             }
             var vertical = markers.Single(m => m.Vertical);
             var horizontal = markers.Single(m => !m.Vertical);
-            double crossingAllowance = Mm(PlanMarkerTailPastCrossingMm * scale);
-            ExtendMarkerEndpoint(vertical, CutCoordinate(horizontal) - crossingAllowance, scale, PlanMarkerTailToleranceMm);
+            double verticalCrossingAllowance = Mm(VerticalMarkerTailPastCrossingMm * scale);
+            ExtendMarkerEndpoint(vertical, CutCoordinate(horizontal) - verticalCrossingAllowance, scale, PlanMarkerTailToleranceMm);
             var geometry = ModelBounds(plan, out _);
             var verticalBounds = PlanMarkerBounds(vertical);
             var verticalExtent = TailExtent(vertical);
@@ -349,7 +370,8 @@ namespace ParallelSystemsPlugin.AutoSheet
             ExtendMarkerEndpoint(vertical, headGoal, scale, 0, head: true);
             // The raised head can clear the dimensions before the cut moves inward.
             AlignPlanMarker(vertical, scale);
-            ExtendMarkerEndpoint(horizontal, CutCoordinate(vertical) - crossingAllowance, scale, PlanMarkerTailToleranceMm);
+            double horizontalCrossingAllowance = Mm(HorizontalMarkerTailPastCrossingMm * scale);
+            ExtendMarkerEndpoint(horizontal, CutCoordinate(vertical) - horizontalCrossingAllowance, scale, PlanMarkerTailToleranceMm);
             double horizontalHeadGoal = HorizontalMarkerHeadGoal(plan, geometry, PlanMarkerBounds(horizontal),
                 TailExtent(horizontal).head, PlanMarkerHeadSize(horizontal, scale)?.Width);
             ExtendMarkerEndpoint(horizontal, horizontalHeadGoal, scale, 0, head: true);
@@ -399,7 +421,7 @@ namespace ParallelSystemsPlugin.AutoSheet
             var horizontal = markers.Single(m => !m.Vertical);
             var markerBounds = Project(targets["plan"], PlanMarkerBounds(horizontal));
             // Base the title on the horizontal marker so extending the vertical tail leaves it in place.
-            double crossingTail = PlanCoordinateOnSheet(CutCoordinate(horizontal)) - Mm(PlanMarkerTailPastCrossingMm);
+            double crossingTail = PlanCoordinateOnSheet(CutCoordinate(horizontal)) - Mm(VerticalMarkerTailPastCrossingMm);
             double contentBottom = Math.Min(model.Y0, markerBounds.Y0);
             double minimumGap = Mm(PlanTitleClearanceMm);
             double originalGap = Math.Max(0, contentBottom - crossingTail) + minimumGap;
@@ -447,7 +469,8 @@ namespace ParallelSystemsPlugin.AutoSheet
                 if (cut > limit + 1e-7)
                     throw new InvalidOperationException(m.Source.Name + " marker is too close to Plan Detail geometry, a tag, or a dimension.");
                 var cross = markers.Single(other => other.Vertical != m.Vertical);
-                double minimumPastCrossing = Mm((PlanMarkerTailPastCrossingMm - PlanMarkerTailToleranceMm) * scale);
+                double tailAllowance = m.Vertical ? VerticalMarkerTailPastCrossingMm : HorizontalMarkerTailPastCrossingMm;
+                double minimumPastCrossing = Mm((tailAllowance - PlanMarkerTailToleranceMm) * scale);
                 double crossing = CutCoordinate(cross) - minimumPastCrossing;
                 var headSize = PlanMarkerHeadSize(m, scale);
                 if (m.Vertical)
@@ -466,8 +489,7 @@ namespace ParallelSystemsPlugin.AutoSheet
             }
         }
 
-        private void TryTrimCrop(View source, int scale, HashSet<long> models, HashSet<long> annotations,
-            bool? preserveMinimumX)
+        private void TryTrimCrop(View source, int scale, HashSet<long> models, HashSet<long> annotations)
         {
             var box = source.CropBox;
             var inverse = box.Transform.Inverse;
@@ -480,9 +502,8 @@ namespace ParallelSystemsPlugin.AutoSheet
                 if (bb != null) values.AddRange(Corners(bb).Select(p => inverse.OfPoint(p).X));
             }
             if (values.Count == 0) throw new InvalidOperationException("Cannot measure source crop content.");
-            // The horizontal tail keeps its crop endpoint while the head is trimmed or extended.
-            double lo = preserveMinimumX == true ? box.Min.X : Math.Max(box.Min.X, values.Min() - Mm(5 * scale));
-            double hi = preserveMinimumX == false ? box.Max.X : Math.Min(box.Max.X, values.Max() + Mm(5 * scale));
+            double lo = Math.Max(box.Min.X, values.Min() - Mm(5 * scale));
+            double hi = Math.Min(box.Max.X, values.Max() + Mm(5 * scale));
             if (hi <= lo) throw new InvalidOperationException("Visible source content has invalid crop extents.");
             double width = box.Max.X - box.Min.X;
             // Content bounds and the paper minimum determine the length, not a
