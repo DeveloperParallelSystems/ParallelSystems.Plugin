@@ -66,14 +66,35 @@ internal static class Program
         {
             double modelEdge = 12, cut = 10;
             double symbolEdge = cut + Mm(overhangMm * scale);
-            double target = PlanMarkerTargetCut(modelEdge, symbolEdge, cut, scale);
+            double clearance = Mm((PlanMarkerGapMm + PlanMarkerToleranceMm) * scale);
+            double target = PlanMarkerTargetCut(modelEdge, symbolEdge, cut, clearance);
             double movedSymbol = symbolEdge + target - cut;
             double gapMm = (modelEdge - Math.Max(target, movedSymbol)) * 304.8 / scale;
-            Check(gapMm >= 3 && gapMm < 3.101,
-                $"Plan marker graphics and cut retain 3 mm at 1:{scale}, overhang {overhangMm} mm");
-            Check(Math.Abs(PlanMarkerTargetCut(modelEdge, movedSymbol, target, scale) - target) < 1e-8,
+            Check(Math.Abs(gapMm - .93) < 1e-8,
+                $"Plan marker graphics and cut target 0.93 paper mm at 1:{scale}, overhang {overhangMm} mm");
+            Check(Math.Abs(PlanMarkerTargetCut(modelEdge, movedSymbol, target, clearance) - target) < 1e-8,
                 "Repeating Plan marker clearance does not move the marker again");
         }
+        var horizontalMarker = new LayoutRect(-2, -.9, 12, .75);
+        var centerTag = new LayoutRect(5, 2, 6, 3);
+        var tagNearHead = new LayoutRect(8, 2, 9, 3);
+        double tagClearance = Mm(.93 * 25);
+        Check(IsBetweenPlanMarkerSymbols(centerTag, horizontalMarker, 0, 10, tagClearance) &&
+            !IsBetweenPlanMarkerSymbols(tagNearHead, horizontalMarker, 0, 10, tagClearance),
+            "The reduced horizontal line clearance is available between the end symbols");
+        double standardCut = PlanMarkerTargetCut(centerTag.Y0, horizontalMarker.Y1, 0, tagClearance);
+        double closerCut = PlanMarkerTargetCut(centerTag.Y0, horizontalMarker.Y1, 0, tagClearance, .8);
+        Check(Math.Abs((centerTag.Y0 - closerCut) - (centerTag.Y0 - standardCut) * .8) < 1e-8,
+            "The center tag clearance scales the visible gap to the section line");
+        var centerDimension = new LayoutRect(2, 5, 3, 6);
+        var dimensionNearHead = new LayoutRect(2, 8, 3, 9);
+        Check(!PlanMarkerEndOverlaps(centerDimension, 0, 10, 2, 2) &&
+            PlanMarkerEndOverlaps(dimensionNearHead, 0, 10, 2, 2) &&
+            !PlanMarkerEndOverlaps(dimensionNearHead, 0, 10, 2, .5),
+            "The vertical head's inward reach determines clearance above a dimension");
+        Check(PlanMarkerRightHeadGoal(3, 1, .5) == 3.5 &&
+            PlanMarkerRightHeadGoal(1, 3, .5) == 3.5,
+            "The horizontal head extends one head width past the model or rightmost dimension");
         Console.WriteLine("AutoSheet geometry regression tests passed.");
     }
 }

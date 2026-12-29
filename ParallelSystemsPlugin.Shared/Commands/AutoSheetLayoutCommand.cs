@@ -24,10 +24,6 @@ namespace ParallelSystemsPlugin.Commands
             }
             try
             {
-                var dialog = new AutoSheet.AutoSheetLayoutDialog(
-                    commandData.Application.MainWindowHandle, sheet.SheetNumber, withoutScaling);
-                if (dialog.ShowDialog() != true) return Result.Cancelled;
-
                 var service = new AutoSheet.SheetLayoutService(doc);
                 const string review = "Check the section head and tail graphics before detailing. Undo restores the previous layout.";
                 if (withoutScaling)
@@ -37,6 +33,10 @@ namespace ParallelSystemsPlugin.Commands
                     TaskDialog.Show("Layout without Scaling", $"Sheet {sheet.SheetNumber} updated.\n\n" + review);
                     return Result.Succeeded;
                 }
+
+                var dialog = new AutoSheet.AutoSheetLayoutDialog(
+                    commandData.Application.MainWindowHandle, sheet.SheetNumber);
+                if (dialog.ShowDialog() != true) return Result.Cancelled;
 
                 var result = service.Run(sheet, dialog.RequestedScale);
                 commandData.Application.ActiveUIDocument.RefreshActiveView();

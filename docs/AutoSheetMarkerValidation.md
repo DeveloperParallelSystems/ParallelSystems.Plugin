@@ -16,6 +16,8 @@ marker preparation rolls back and reports that it could not determine orientatio
 
 The correction record is stored on the Front marker using Extensible Storage.
 Undo, preview and failed transactions roll back both the changes and the record.
+When mirroring shifts the Front view origin, layout restores its view-owned
+detail curves to their original position relative to the model.
 
 Both source crops are shortened against their visible content at every candidate
 scale, before crossing tails are extended and before fitting. The minimum crop
@@ -24,12 +26,21 @@ previous crop. Optional crop shortening rolls back if source content changes.
 Detached, manually adjusted 2D marker grips may not follow source crop changes;
 actual marker bounds remain part of fitting and visual review is still required.
 
-Plan Detail reserves at least 3 paper mm between the model bounds and both
-original marker graphics (including symbol overhang), as well as their cut lines.
-Placement targets 3.1 mm to allow 0.1 mm numerical settling without reducing the
-3 mm minimum. Bounds are remeasured after crop shortening and checked after
-transaction commits and final placement. This clearance rule does not apply to
-the hidden X marker in Elevation Left or other view graphics.
+Plan Detail normally reserves at least 0.9 paper mm between the original markers and the
+model, visible tags (including leaders), and dimensions. Placement normally
+targets 0.93 paper mm to allow 0.03 mm for numerical settling. For tags safely
+between the horizontal marker's end symbols, layout uses 80% of the usual
+distance from the tag to the cut line. Layout uses the full marker graphics
+clearance for tags near either horizontal end. The vertical marker targets 80%
+of the usual distance from the model to the cut line. Layout raises its head
+only as far as needed to clear the highest visible dimension, using the inward
+reach of the section-head family. The horizontal head extends one head width
+past the rightmost edge of the model or visible dimensions. The horizontal
+tail keeps its position wherever it already meets the crossing clearance.
+Geometry and annotations alongside an end symbol still constrain placement.
+Bounds are remeasured after crop shortening and checked after transaction
+commits and final placement. This clearance rule does not apply to the hidden X
+marker in Elevation Left or other view graphics.
 
 The hidden Plan Detail/X marker in Elevation Left is prepared on every attempt,
 before Plan Detail markers and viewport fitting. Its existing target remains

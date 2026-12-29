@@ -13,6 +13,7 @@ namespace ParallelSystemsPlugin.AutoSheet
         private const double PlanMarkerTailPastCrossingMm = 16;
         private const double PlanMarkerTailToleranceMm = 1;
         private const double PlanTitleClearanceMm = 3;
+        private const double MarkerAnnotationClearanceFactor = .8;
 
         private double CutCoordinate(Marker marker)
         {
@@ -92,6 +93,9 @@ namespace ParallelSystemsPlugin.AutoSheet
             {
                 ModelBounds(front.Source, out var frontModels);
                 var frontAnnotations = AnnotationIds(front.Source);
+                var detailAnchors = Visible(front.Source).OfType<DetailCurve>()
+                    .Where(curve => curve.OwnerViewId == front.Source.Id && !curve.IsHidden(front.Source))
+                    .Select(curve => (Curve: curve, Anchor: DetailCurveAnchor(curve))).ToList();
                 if (!ElementTransformUtils.CanMirrorElement(doc, front.Element.Id))
                     throw new InvalidOperationException("The original Front marker cannot be mirrored.");
                 var bb = front.Element.get_BoundingBox(plan) ?? throw new InvalidOperationException("Front marker has no bounds.");
@@ -101,6 +105,7 @@ namespace ParallelSystemsPlugin.AutoSheet
                 ElementTransformUtils.MirrorElements(doc, new List<ElementId> { front.Element.Id },
                     Plane.CreateByNormalAndOrigin(plan.RightDirection.Normalize(), pivot), false);
                 doc.Regenerate();
+                RestoreFrontDetailCurves(front.Source, detailAnchors);
                 EnsureContent(front.Source, frontModels, frontAnnotations);
                 if (FrontMarkerMirrored(front.Source, plan) != true)
                     throw new InvalidOperationException(front.Source.Name + " marker orientation could not be verified after mirroring.");
@@ -114,24 +119,152 @@ namespace ParallelSystemsPlugin.AutoSheet
                 front.Element.SetEntity(entity);
             }
         }
+
+        private static XYZ DetailCurveAnchor(DetailCurve detail)
+        {
+            var curve = detail.GeometryCurve;
+            return curve.IsBound ? curve.GetEndPoint(0) : curve.Evaluate(0, false);
+        }
+
+        private void RestoreFrontDetailCurves(View source, List<(DetailCurve Curve, XYZ Anchor)> details)
+        {
+            if (details.Count == 0) return;
+            var normal = source.ViewDirection.Normalize();
+            // Revit can carry view-owned detail curves with the mirrored section origin.
+            // Keep their position relative to the model in the section plane.
+            XYZ Drift((DetailCurve Curve, XYZ Anchor) detail)
+            {
+                var shift = detail.Anchor - DetailCurveAnchor(detail.Curve);
+                return shift - normal * shift.DotProduct(normal);
+            }
+            foreach (var detail in details)
+            {
+                var shift = Drift(detail);
+                if (shift.GetLength() > 1e-7)
+                    ElementTransformUtils.MoveElement(doc, detail.Curve.Id, shift);
+            }
+            doc.Regenerate();
+            double tolerance = Mm(.1 * source.Scale);
+            foreach (var detail in details)
+            {
+                if (Drift(detail).GetLength() > tolerance)
+                    throw new InvalidOperationException(source.Name + " detail line " + detail.Curve.Id + " moved relative to the model.");
+            }
+        }
+
         private LayoutRect PlanMarkerBounds(Marker marker)
         {
             var plan = targets["plan"].View;
             return Bounds(marker.Element.get_BoundingBox(plan), plan)
                 ?? throw new InvalidOperationException(marker.Source.Name + " has no measurable marker bounds in Plan Detail.");
         }
-        private double PlanMarkerEdge(Marker marker)
+
+        private (double Width, double InwardReach)? PlanMarkerHeadSize(Marker marker, int scale)
         {
-            var bounds = PlanMarkerBounds(marker);
-            return marker.Vertical ? bounds.X1 : bounds.Y1;
+            var sectionType = doc.GetElement(marker.Source.GetTypeId());
+            var tagId = sectionType?.get_Parameter(BuiltInParameter.SECTION_TAG)?.AsElementId();
+            var tag = tagId == null ? null : doc.GetElement(tagId);
+            var headId = tag?.get_Parameter(BuiltInParameter.SECTION_ATTR_HEAD_TAG)?.AsElementId();
+            var head = headId == null ? null : doc.GetElement(headId) as FamilySymbol;
+            var bounds = head?.get_BoundingBox(null);
+            if (bounds == null) return null;
+            var along = Corners(bounds).Select(point => point.X).ToArray();
+            double inward = along.Max();
+            double width = inward - along.Min();
+            if (width <= 1e-7) return null;
+            // Positive family X points back along the line from the head.
+            return (width * scale, Math.Max(0, inward) * scale);
         }
+
+        private IEnumerable<(LayoutRect Bounds, bool IsDimension)> PlanMarkerAnnotations(View plan)
+        {
+            foreach (var element in Visible(plan))
+            {
+                bool isTag = element is IndependentTag || element is SpatialElementTag;
+                bool isDimension = element is Dimension;
+                if ((!isTag && !isDimension) || element.IsHidden(plan)) continue;
+                var bounds = Bounds(element.get_BoundingBox(plan), plan);
+                if (bounds != null) yield return (bounds, isDimension);
+            }
+        }
+
+        private double PlanMarkerCutLimit(Marker marker, LayoutRect geometry, LayoutRect bounds,
+            double cut, double clearance)
+        {
+            var plan = targets["plan"].View;
+            var extent = TailExtent(marker);
+            if (marker.Vertical)
+            {
+                double inward = PlanMarkerHeadSize(marker, plan.Scale)?.InwardReach
+                    ?? VerticalMarkerSymbolReach(bounds, extent.tail, extent.head);
+                return VerticalMarkerCutLimit(plan, geometry, bounds, extent.tail, extent.head, inward, cut, clearance);
+            }
+
+            double limit = PlanMarkerTargetCut(geometry.Y0, bounds.Y1, cut, clearance);
+            foreach (var annotation in PlanMarkerAnnotations(plan))
+            {
+                bool reduceCutGap = !annotation.IsDimension &&
+                    IsBetweenPlanMarkerSymbols(annotation.Bounds, bounds, extent.tail, extent.head, clearance);
+                double factor = reduceCutGap ? MarkerAnnotationClearanceFactor : 1;
+                limit = Math.Min(limit, PlanMarkerTargetCut(annotation.Bounds.Y0, bounds.Y1, cut, clearance, factor));
+            }
+            return limit;
+        }
+
+        private static double VerticalMarkerSymbolReach(LayoutRect bounds, double tail, double head) =>
+            Math.Max(0, Math.Max(tail - bounds.Y0, bounds.Y1 - head));
+
+        private double VerticalMarkerCutLimit(View plan, LayoutRect geometry, LayoutRect bounds,
+            double tail, double head, double headInward, double cut, double clearance)
+        {
+            double reach = VerticalMarkerSymbolReach(bounds, tail, head) + clearance;
+            double referenceCut = PlanMarkerTargetCut(geometry.X0, bounds.X1, cut, clearance);
+            double limit = PlanMarkerEndOverlaps(geometry, tail, head, reach, headInward + clearance)
+                ? referenceCut
+                : geometry.X0 - clearance;
+            foreach (var annotation in PlanMarkerAnnotations(plan))
+            {
+                double gap = annotation.IsDimension ? clearance * MarkerAnnotationClearanceFactor : clearance;
+                var obstacle = annotation.Bounds;
+                double symbolCut = PlanMarkerTargetCut(obstacle.X0, bounds.X1, cut, gap);
+                referenceCut = Math.Min(referenceCut, symbolCut);
+                double obstacleLimit = PlanMarkerEndOverlaps(obstacle, tail, head, reach, headInward + clearance)
+                    ? symbolCut
+                    : obstacle.X0 - gap;
+                limit = Math.Min(limit, obstacleLimit);
+            }
+            double target = geometry.X0 - (geometry.X0 - referenceCut) * MarkerAnnotationClearanceFactor;
+            return Math.Min(target, limit);
+        }
+
+        private double VerticalMarkerHeadGoal(View plan, LayoutRect geometry, double headInward, double clearance)
+        {
+            double dimensionTop = PlanMarkerAnnotations(plan)
+                .Where(annotation => annotation.IsDimension)
+                .Select(annotation => annotation.Bounds.Y1)
+                .DefaultIfEmpty(double.NegativeInfinity)
+                .Max();
+            return Math.Max(geometry.Y1, dimensionTop + headInward + clearance);
+        }
+
+        private double HorizontalMarkerHeadGoal(View plan, LayoutRect geometry, LayoutRect bounds,
+            double head, double? headWidth)
+        {
+            double dimensionRight = PlanMarkerAnnotations(plan)
+                .Where(annotation => annotation.IsDimension)
+                .Select(annotation => annotation.Bounds.X1)
+                .DefaultIfEmpty(geometry.X1)
+                .Max();
+            double allowance = headWidth ?? Math.Max(bounds.Height, bounds.X1 - head);
+            return PlanMarkerRightHeadGoal(geometry.X1, dimensionRight, allowance);
+        }
+
         private void AlignPlanMarker(Marker marker, int scale)
         {
             var plan = targets["plan"].View;
-            var geometry = ModelBounds(plan, out _);
-            double edge = marker.Vertical ? geometry.X0 : geometry.Y0;
+            double clearance = Mm((PlanMarkerGapMm + PlanMarkerToleranceMm) * scale);
             double cut = CutCoordinate(marker);
-            double target = PlanMarkerTargetCut(edge, PlanMarkerEdge(marker), cut, scale);
+            double target = PlanMarkerCutLimit(marker, ModelBounds(plan, out _), PlanMarkerBounds(marker), cut, clearance);
             double delta = target - cut;
             if (Math.Abs(delta) > Mm(165 * scale))
                 throw new InvalidOperationException(marker.Source.Name + " marker move exceeds 165 paper mm.");
@@ -195,38 +328,63 @@ namespace ParallelSystemsPlugin.AutoSheet
                 EnsureContent(m.Source, ids, annotations);
                 // Recompute at the trial scale even on an already arranged sheet.
                 // Otherwise old crop widths/tail extensions inflate the fit bounds.
-                TryTrimCrop(m.Source, scale, ids, annotations);
+                bool? preserveMinimumX = m.Vertical ? null : TailExtent(m).minimumSide;
+                TryTrimCrop(m.Source, scale, ids, annotations, preserveMinimumX);
                 // Cropping can change the measured symbol bounds. Settle the gap
                 // before computing the crossing-tail extents and sheet footprint.
                 AlignPlanMarker(m, scale);
                 EnsureContent(m.Source, ids, annotations);
             }
-            foreach (var m in markers.OrderBy(m => m.Vertical))
-            {
-                var cross = markers.Single(other => other.Vertical != m.Vertical);
-                double goal = CutCoordinate(cross) - Mm(PlanMarkerTailPastCrossingMm * scale);
-                ExtendMarkerTail(m, goal, scale, PlanMarkerTailToleranceMm);
-            }
+            var vertical = markers.Single(m => m.Vertical);
+            var horizontal = markers.Single(m => !m.Vertical);
+            double crossingAllowance = Mm(PlanMarkerTailPastCrossingMm * scale);
+            ExtendMarkerEndpoint(vertical, CutCoordinate(horizontal) - crossingAllowance, scale, PlanMarkerTailToleranceMm);
+            var geometry = ModelBounds(plan, out _);
+            var verticalBounds = PlanMarkerBounds(vertical);
+            var verticalExtent = TailExtent(vertical);
+            double clearance = Mm((PlanMarkerGapMm + PlanMarkerToleranceMm) * scale);
+            double headInward = PlanMarkerHeadSize(vertical, scale)?.InwardReach
+                ?? VerticalMarkerSymbolReach(verticalBounds, verticalExtent.tail, verticalExtent.head);
+            double headGoal = VerticalMarkerHeadGoal(plan, geometry, headInward, clearance);
+            ExtendMarkerEndpoint(vertical, headGoal, scale, 0, head: true);
+            // The raised head can clear the dimensions before the cut moves inward.
+            AlignPlanMarker(vertical, scale);
+            ExtendMarkerEndpoint(horizontal, CutCoordinate(vertical) - crossingAllowance, scale, PlanMarkerTailToleranceMm);
+            double horizontalHeadGoal = HorizontalMarkerHeadGoal(plan, geometry, PlanMarkerBounds(horizontal),
+                TailExtent(horizontal).head, PlanMarkerHeadSize(horizontal, scale)?.Width);
+            ExtendMarkerEndpoint(horizontal, horizontalHeadGoal, scale, 0, head: true);
             if (!references.SetEquals(plan.GetReferenceSections().Select(Id)))
                 throw new InvalidOperationException("The original reference section list changed.");
             VerifyMarkers(scale);
         }
 
-        private void ExtendMarkerTail(Marker marker, double goal, int scale, double toleranceMm)
+        private void ExtendMarkerEndpoint(Marker marker, double goal, int scale, double toleranceMm, bool head = false)
         {
             var before = TailExtent(marker);
-            double extension = before.tail - goal;
-            if (extension <= Mm(toleranceMm * scale)) return;
-            if (extension > Mm(105 * scale)) throw new InvalidOperationException("Tail extension exceeds 105 paper mm.");
+            double extension = head ? goal - before.head : before.tail - goal;
+            if (extension <= Math.Max(1e-7, Mm(toleranceMm * scale))) return;
+            if (!head && extension > Mm(105 * scale))
+                throw new InvalidOperationException("Tail extension exceeds 105 paper mm.");
+            var beforeBounds = head ? PlanMarkerBounds(marker) : null;
             ModelBounds(marker.Source, out var ids);
             var annotations = AnnotationIds(marker.Source);
             var box = marker.Source.CropBox;
-            if (before.minimumSide) box.Min = new XYZ(box.Min.X - extension, box.Min.Y, box.Min.Z);
+            bool extendMinimum = head ? !before.minimumSide : before.minimumSide;
+            if (extendMinimum) box.Min = new XYZ(box.Min.X - extension, box.Min.Y, box.Min.Z);
             else box.Max = new XYZ(box.Max.X + extension, box.Max.Y, box.Max.Z);
             marker.Source.CropBox = box;
             doc.Regenerate();
-            if (Math.Abs(TailExtent(marker).head - before.head) > Mm(.1 * scale))
-                throw new InvalidOperationException("Tail extension moved the opposite section crop endpoint.");
+            var after = TailExtent(marker);
+            double oppositeShift = head ? after.tail - before.tail : after.head - before.head;
+            if (Math.Abs(oppositeShift) > Mm(.1 * scale))
+                throw new InvalidOperationException(marker.Source.Name + " marker extension moved the opposite section crop endpoint.");
+            if (head)
+            {
+                var afterBounds = PlanMarkerBounds(marker);
+                double visibleExtension = marker.Vertical ? afterBounds.Y1 - beforeBounds.Y1 : afterBounds.X1 - beforeBounds.X1;
+                if (visibleExtension < extension - Mm(.1 * scale))
+                    throw new InvalidOperationException(marker.Source.Name + " marker head did not follow its source crop.");
+            }
             EnsureContent(marker.Source, ids, annotations);
         }
 
@@ -259,7 +417,7 @@ namespace ParallelSystemsPlugin.AutoSheet
             double shortfall = PlanCoordinateOnSheet(tail) - lowestAllowed;
             if (shortfall <= 1e-7) return;
             int scale = plan.View.Scale;
-            ExtendMarkerTail(marker, tail - (shortfall + Mm(.1)) * scale, scale, 0);
+            ExtendMarkerEndpoint(marker, tail - (shortfall + Mm(.1)) * scale, scale, 0);
         }
 
         private void VerifyPlanTitleTail()
@@ -277,22 +435,39 @@ namespace ParallelSystemsPlugin.AutoSheet
                 throw new InvalidOperationException("Front marker correction was not applied.");
             var plan = targets["plan"].View;
             var geom = ModelBounds(plan, out _);
+            double clearance = Mm(PlanMarkerGapMm * scale);
             foreach (var m in markers)
             {
                 if (doc.GetElement(m.Element.Id) == null || doc.GetElement(m.Source.Id) == null || m.Element.IsHidden(plan))
                     throw new InvalidOperationException("An original marker or its source view was lost or hidden.");
-                double modelEdge = m.Vertical ? geom.X0 : geom.Y0;
-                double nearest = Math.Max(CutCoordinate(m), PlanMarkerEdge(m));
-                if (modelEdge - nearest < Mm(PlanMarkerGapMm * scale) - 1e-7)
-                    throw new InvalidOperationException(m.Source.Name + $" marker graphics are less than {PlanMarkerGapMm} paper mm from Plan Detail geometry.");
+                var bounds = PlanMarkerBounds(m);
+                var extent = TailExtent(m);
+                double cut = CutCoordinate(m);
+                double limit = PlanMarkerCutLimit(m, geom, bounds, cut, clearance);
+                if (cut > limit + 1e-7)
+                    throw new InvalidOperationException(m.Source.Name + " marker is too close to Plan Detail geometry, a tag, or a dimension.");
                 var cross = markers.Single(other => other.Vertical != m.Vertical);
                 double minimumPastCrossing = Mm((PlanMarkerTailPastCrossingMm - PlanMarkerTailToleranceMm) * scale);
-                if (TailExtent(m).tail > CutCoordinate(cross) - minimumPastCrossing)
+                double crossing = CutCoordinate(cross) - minimumPastCrossing;
+                var headSize = PlanMarkerHeadSize(m, scale);
+                if (m.Vertical)
+                {
+                    double headInward = headSize?.InwardReach ?? VerticalMarkerSymbolReach(bounds, extent.tail, extent.head);
+                    if (Math.Min(extent.head, bounds.Y1) < VerticalMarkerHeadGoal(plan, geom, headInward, clearance) - 1e-7)
+                        throw new InvalidOperationException(m.Source.Name + " marker head did not clear the Plan Detail geometry and dimensions.");
+                }
+                else if (Math.Min(extent.head, bounds.X1) <
+                    HorizontalMarkerHeadGoal(plan, geom, bounds, extent.head, headSize?.Width) - 1e-7)
+                {
+                    throw new InvalidOperationException(m.Source.Name + " marker head did not extend past the Plan Detail geometry and dimensions.");
+                }
+                if (extent.tail > crossing + 1e-7)
                     throw new InvalidOperationException("Original section crop tails do not extend past their crossing.");
             }
         }
 
-        private void TryTrimCrop(View source, int scale, HashSet<long> models, HashSet<long> annotations)
+        private void TryTrimCrop(View source, int scale, HashSet<long> models, HashSet<long> annotations,
+            bool? preserveMinimumX)
         {
             var box = source.CropBox;
             var inverse = box.Transform.Inverse;
@@ -305,8 +480,9 @@ namespace ParallelSystemsPlugin.AutoSheet
                 if (bb != null) values.AddRange(Corners(bb).Select(p => inverse.OfPoint(p).X));
             }
             if (values.Count == 0) throw new InvalidOperationException("Cannot measure source crop content.");
-            double lo = Math.Max(box.Min.X, values.Min() - Mm(5 * scale));
-            double hi = Math.Min(box.Max.X, values.Max() + Mm(5 * scale));
+            // The horizontal tail keeps its crop endpoint while the head is trimmed or extended.
+            double lo = preserveMinimumX == true ? box.Min.X : Math.Max(box.Min.X, values.Min() - Mm(5 * scale));
+            double hi = preserveMinimumX == false ? box.Max.X : Math.Min(box.Max.X, values.Max() + Mm(5 * scale));
             if (hi <= lo) throw new InvalidOperationException("Visible source content has invalid crop extents.");
             double width = box.Max.X - box.Min.X;
             // Content bounds and the paper minimum determine the length, not a

@@ -47,12 +47,30 @@ namespace ParallelSystemsPlugin.AutoSheet
     {
         internal static readonly string[] Roles = { "front", "left", "plan", "iso" };
         internal static double Mm(double value) => value / 304.8;
-        internal const double PlanMarkerGapMm = 3;
-        internal const double PlanMarkerToleranceMm = .1;
+        internal const double PlanMarkerGapMm = .9;
+        internal const double PlanMarkerToleranceMm = .03;
         // Inputs are coordinates in Plan Detail model feet, not sheet feet.
         // Include the symbol's overhang toward the model as well as its cut line.
-        internal static double PlanMarkerTargetCut(double modelEdge, double markerEdge, double cut, int scale) =>
-            modelEdge - Mm((PlanMarkerGapMm + PlanMarkerToleranceMm) * scale) - Math.Max(0, markerEdge - cut);
+        internal static double PlanMarkerTargetCut(double obstacleEdge, double markerEdge, double cut,
+            double clearance, double factor = 1) =>
+            obstacleEdge - (clearance + Math.Max(0, markerEdge - cut)) * factor;
+
+        internal static bool IsBetweenPlanMarkerSymbols(LayoutRect annotation, LayoutRect marker,
+            double tail, double head, double clearance)
+        {
+            if (tail < marker.X0 || head > marker.X1) return false;
+            double symbolAllowance = Math.Max(marker.Height, Math.Max(tail - marker.X0, marker.X1 - head));
+            double inset = symbolAllowance + clearance;
+            return annotation.X0 >= tail + inset && annotation.X1 <= head - inset;
+        }
+
+        internal static bool PlanMarkerEndOverlaps(LayoutRect obstacle, double tail, double head, double reach,
+            double headInward) =>
+            (obstacle.Y1 > tail - reach && obstacle.Y0 < tail + reach) ||
+            (obstacle.Y1 > head - headInward && obstacle.Y0 < head + reach);
+
+        internal static double PlanMarkerRightHeadGoal(double modelRight, double dimensionRight, double headWidth) =>
+            Math.Max(modelRight, dimensionRight) + headWidth;
         internal static List<LayoutPart> Translate(IEnumerable<LayoutPart> parts, double x, double y) =>
             parts.Select(p => new LayoutPart(p.Name, p.Bounds.Move(x, y))).ToList();
         internal static bool Collides(IEnumerable<LayoutPart> a, IEnumerable<LayoutPart> b, double gap) =>
