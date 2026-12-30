@@ -271,14 +271,19 @@ namespace ParallelSystemsPlugin.AutoSheet
                 ?? throw new InvalidOperationException(marker.Source.Name + " has no measurable marker bounds in Plan Detail.");
         }
 
-        private (double Width, double InwardReach)? PlanMarkerHeadSize(Marker marker, int scale)
+        private BoundingBoxXYZ PlanMarkerSymbolBounds(Marker marker, BuiltInParameter symbolParameter)
         {
             var sectionType = doc.GetElement(marker.Source.GetTypeId());
             var tagId = sectionType?.get_Parameter(BuiltInParameter.SECTION_TAG)?.AsElementId();
             var tag = tagId == null ? null : doc.GetElement(tagId);
-            var headId = tag?.get_Parameter(BuiltInParameter.SECTION_ATTR_HEAD_TAG)?.AsElementId();
-            var head = headId == null ? null : doc.GetElement(headId) as FamilySymbol;
-            var bounds = head?.get_BoundingBox(null);
+            var symbolId = tag?.get_Parameter(symbolParameter)?.AsElementId();
+            var symbol = symbolId == null ? null : doc.GetElement(symbolId) as FamilySymbol;
+            return symbol?.get_BoundingBox(null);
+        }
+
+        private (double Width, double InwardReach)? PlanMarkerHeadSize(Marker marker, int scale)
+        {
+            var bounds = PlanMarkerSymbolBounds(marker, BuiltInParameter.SECTION_ATTR_HEAD_TAG);
             if (bounds == null) return null;
             var along = Corners(bounds).Select(point => point.X).ToArray();
             double inward = along.Max();
@@ -286,6 +291,18 @@ namespace ParallelSystemsPlugin.AutoSheet
             if (width <= 1e-7) return null;
             // Positive family X points back along the line from the head.
             return (width * scale, Math.Max(0, inward) * scale);
+        }
+
+        private double PlanMarkerPrintableBottom(Marker marker, LayoutRect bounds)
+        {
+            var cap = PlanMarkerSymbolBounds(marker, BuiltInParameter.SECTION_ATTR_TAIL_TAG);
+            if (cap == null) return bounds.Y0;
+
+            var extent = TailExtent(marker);
+            // The tail family's negative X extends below the tail anchor on a vertical section.
+            double capDepth = Math.Max(0, -Corners(cap).Min(point => point.X));
+            return VerticalMarkerPrintableBottom(bounds, PlanCoordinateOnSheet(extent.head),
+                PlanCoordinateOnSheet(extent.tail), capDepth);
         }
 
         private IEnumerable<(LayoutRect Bounds, bool IsDimension)> PlanMarkerAnnotations(View plan)

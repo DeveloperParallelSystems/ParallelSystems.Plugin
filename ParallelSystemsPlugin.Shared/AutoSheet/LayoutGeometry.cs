@@ -20,7 +20,8 @@ namespace ParallelSystemsPlugin.AutoSheet
         internal LayoutRect Move(double x, double y) => new LayoutRect(X0 + x, Y0 + y, X1 + x, Y1 + y);
         internal LayoutRect Expand(double d) => new LayoutRect(X0 - d, Y0 - d, X1 + d, Y1 + d);
         internal bool Overlaps(LayoutRect b) => X0 < b.X1 && X1 > b.X0 && Y0 < b.Y1 && Y1 > b.Y0;
-        internal bool Fits(LayoutRect b) => X0 >= b.X0 - 1e-7 && X1 <= b.X1 + 1e-7 && Y0 >= b.Y0 - 1e-7 && Y1 <= b.Y1 + 1e-7;
+        internal bool Fits(LayoutRect b, double? bottom = null) =>
+            X0 >= b.X0 - 1e-7 && X1 <= b.X1 + 1e-7 && (bottom ?? Y0) >= b.Y0 - 1e-7 && Y1 <= b.Y1 + 1e-7;
         internal static LayoutRect Union(IEnumerable<LayoutRect> rectangles)
         {
             var r = rectangles.ToList();
@@ -33,7 +34,14 @@ namespace ParallelSystemsPlugin.AutoSheet
     {
         internal readonly string Name;
         internal readonly LayoutRect Bounds;
-        internal LayoutPart(string name, LayoutRect bounds) { Name = name; Bounds = bounds; }
+        internal readonly double PrintableBottom;
+        internal LayoutPart(string name, LayoutRect bounds, double? printableBottom = null)
+        {
+            Name = name;
+            Bounds = bounds;
+            PrintableBottom = printableBottom ?? bounds.Y0;
+        }
+        internal bool Fits(LayoutRect page) => Bounds.Fits(page, PrintableBottom);
     }
 
     internal sealed class LayoutDrawing
@@ -41,14 +49,23 @@ namespace ParallelSystemsPlugin.AutoSheet
         internal List<LayoutPart> Parts;
         internal double X, Y;
         internal LayoutRect Bounds => LayoutRect.Union(Parts.Select(p => p.Bounds));
+        internal double PrintableBottom => Parts.Min(p => p.PrintableBottom);
     }
 
     internal static class LayoutGeometry
     {
         internal static readonly string[] Roles = { "front", "left", "plan", "iso" };
         internal static double Mm(double value) => value / 304.8;
+        internal const double DimensioningAllowanceMm = 15.0;
         internal const double PlanMarkerGapMm = .9;
         internal const double PlanMarkerToleranceMm = .03;
+
+        internal static IEnumerable<(int Scale, double Gap, double LoweredMillimetres)> RankScaleTrials(
+            IEnumerable<(int Scale, double Gap, double LoweredMillimetres)> trials) =>
+            trials.OrderByDescending(trial => trial.LoweredMillimetres >= DimensioningAllowanceMm)
+                .ThenBy(trial => trial.Scale)
+                .ThenByDescending(trial => trial.LoweredMillimetres)
+                .ThenByDescending(trial => trial.Gap);
 
         internal static (bool? Strict, bool? WithOverhang) FrontCropOrientation(double minimum, double maximum)
         {
@@ -91,16 +108,37 @@ namespace ParallelSystemsPlugin.AutoSheet
 
         internal static double PlanMarkerRightHeadGoal(double modelRight, double dimensionRight, double headWidth) =>
             Math.Max(modelRight, dimensionRight) + headWidth * .5;
+
+        internal static double VerticalMarkerPrintableBottom(LayoutRect bounds, double headAnchor, double tailAnchor,
+            double capDepth)
+        {
+            double headOverhang = bounds.Y1 - headAnchor;
+            double tailOverhang = tailAnchor - bounds.Y0;
+            if (headAnchor <= tailAnchor || Math.Abs(headOverhang - tailOverhang) > Mm(.1))
+                return bounds.Y0;
+
+            double padding = Math.Min(headOverhang, tailOverhang) - capDepth;
+            return bounds.Y0 + Math.Max(0, padding);
+        }
+
         internal static List<LayoutPart> Translate(IEnumerable<LayoutPart> parts, double x, double y) =>
-            parts.Select(p => new LayoutPart(p.Name, p.Bounds.Move(x, y))).ToList();
-        internal static bool Collides(IEnumerable<LayoutPart> a, IEnumerable<LayoutPart> b, double gap) =>
-            a.Any(x => b.Any(y => x.Bounds.Expand(gap).Overlaps(y.Bounds)));
+            parts.Select(p => new LayoutPart(p.Name, p.Bounds.Move(x, y), p.PrintableBottom + y)).ToList();
+        internal static bool Collides(IEnumerable<LayoutPart> a, IEnumerable<LayoutPart> b, double gap)
+        {
+            foreach (var part in a)
+            {
+                var bounds = part.Bounds.Expand(gap);
+                foreach (var obstacle in b)
+                    if (bounds.Overlaps(obstacle.Bounds)) return true;
+            }
+            return false;
+        }
         internal static string Validate(IDictionary<string, List<LayoutPart>> drawings, LayoutRect page, List<LayoutPart> fixedParts)
         {
             foreach (var d in drawings)
                 foreach (var p in d.Value)
                 {
-                    if (!p.Bounds.Fits(page)) return d.Key + " " + p.Name + " is outside the printable sheet.";
+                    if (!p.Fits(page)) return d.Key + " " + p.Name + " is outside the printable sheet.";
                     var hit = fixedParts.FirstOrDefault(o => p.Bounds.Expand(Mm(2)).Overlaps(o.Bounds));
                     if (hit != null) return d.Key + " " + p.Name + " overlaps " + hit.Name + ".";
                 }
@@ -133,6 +171,18 @@ namespace ParallelSystemsPlugin.AutoSheet
             };
         }
 
+        internal static Dictionary<string, double[]> SolveWithDimensioningAllowance(
+            Dictionary<string, LayoutDrawing> drawings, LayoutRect page, List<LayoutPart> fixedParts)
+        {
+            double shift = Mm(DimensioningAllowanceMm);
+            if (page.Height <= shift) return null;
+
+            // Both the starting and lowered positions must clear the sheet and its obstacles.
+            var raisedBottom = new LayoutRect(page.X0, page.Y0 + shift, page.X1, page.Y1);
+            var protectedParts = fixedParts.Concat(Translate(fixedParts, 0, shift)).ToList();
+            return Solve(drawings, raisedBottom, protectedParts);
+        }
+
         // Home.dyn sparse_search: shared Front/Plan X, shared elevation Y,
         // independently positioned 3D, and collisions on actual printed parts.
         internal static Dictionary<string, double[]> Solve(Dictionary<string, LayoutDrawing> drawings,
@@ -143,7 +193,7 @@ namespace ParallelSystemsPlugin.AutoSheet
             var limits = drawings.ToDictionary(p => p.Key, p => new[] {
                 printable.X0 + p.Value.X - p.Value.Bounds.X0,
                 printable.X1 + p.Value.X - p.Value.Bounds.X1,
-                printable.Y0 + p.Value.Y - p.Value.Bounds.Y0,
+                printable.Y0 + p.Value.Y - p.Value.PrintableBottom,
                 printable.Y1 + p.Value.Y - p.Value.Bounds.Y1 });
             if (limits.Values.Any(l => l[0] > l[1] || l[2] > l[3])) return null;
             var xs = Samples(Math.Max(limits["front"][0], limits["plan"][0]), Math.Min(limits["front"][1], limits["plan"][1]), 9, goals["front"][0]);
@@ -159,9 +209,15 @@ namespace ParallelSystemsPlugin.AutoSheet
                 if (cache.TryGetValue(key, out var value)) return value;
                 var d = drawings[role];
                 var moved = Translate(d.Parts, x - d.X, y - d.Y);
-                value = moved.All(p => p.Bounds.Fits(printable)) && !Collides(moved, fixedParts, Mm(2)) ? moved : null;
+                value = moved.All(p => p.Fits(printable)) && !Collides(moved, fixedParts, Mm(2)) ? moved : null;
                 cache.Add(key, value); return value;
             }
+            double PositionCost(string role, double x, double y, double weight)
+            {
+                var goal = goals[role];
+                return weight * (Math.Pow(x - goal[0], 2) + Math.Pow(y - goal[1], 2));
+            }
+
             Dictionary<string, double[]> best = null;
             double score = double.PositiveInfinity;
             int trials = 0;
@@ -170,6 +226,7 @@ namespace ParallelSystemsPlugin.AutoSheet
             {
                 var front = At("front", x, top);
                 if (front == null) continue;
+                double frontCost = PositionCost("front", x, top, 3);
                 var validLefts = lefts.Where(l => l > x).Select(l => (x: l, parts: At("left", l, top)))
                     .Where(l => l.parts != null && !Collides(front, l.parts, Mm(2))).ToList();
                 if (validLefts.Count == 0) continue;
@@ -178,23 +235,24 @@ namespace ParallelSystemsPlugin.AutoSheet
                     if (bottom >= top) continue;
                     var plan = At("plan", x, bottom);
                     if (plan == null || Collides(front, plan, Mm(2))) continue;
+                    double planCost = PositionCost("plan", x, bottom, 3);
                     var validIsos = (from ix in isoXs where ix > x from iy in isoYs where iy < top
                         let parts = At("iso", ix, iy)
                         where parts != null && !Collides(parts, plan, Mm(2)) && !Collides(parts, front, Mm(2))
-                        select (x: ix, y: iy, parts)).ToList();
+                        select (x: ix, y: iy, parts, cost: PositionCost("iso", ix, iy, 1.8))).ToList();
                     foreach (var left in validLefts)
                     {
                         if (Collides(left.parts, plan, Mm(2))) continue;
+                        double partialCost = frontCost + PositionCost("left", left.x, top, 2) + planCost;
                         foreach (var iso in validIsos)
                         {
                             if (++trials > 65000) return best;
-                            if (Collides(left.parts, iso.parts, Mm(2))) continue;
-                            var centers = new Dictionary<string, double[]> {
+                            double next = partialCost + iso.cost;
+                            if (!(next < score) || Collides(left.parts, iso.parts, Mm(2))) continue;
+                            score = next;
+                            best = new Dictionary<string, double[]> {
                                 { "front", new[] { x, top } }, { "left", new[] { left.x, top } },
                                 { "plan", new[] { x, bottom } }, { "iso", new[] { iso.x, iso.y } } };
-                            double next = centers.Sum(p => (p.Key == "iso" ? 1.8 : p.Key == "left" ? 2 : 3) *
-                                (Math.Pow(p.Value[0] - goals[p.Key][0], 2) + Math.Pow(p.Value[1] - goals[p.Key][1], 2)));
-                            if (next < score) { score = next; best = centers; }
                         }
                     }
                 }

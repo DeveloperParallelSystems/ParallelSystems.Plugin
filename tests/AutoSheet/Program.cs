@@ -20,6 +20,62 @@ internal static class Program
     }
     private static void Main()
     {
+        var trials = new (int Scale, double Gap, double LoweredMillimetres)[]
+        {
+            (20, 5, 15), (25, 5, 15), (10, 5, 15), (50, 5, 15), (100, 5, 15), (5, 3, 0)
+        };
+        Check(RankScaleTrials(trials).First().Scale == 10,
+            "Auto Layout prefers the largest scale with the full dimensioning allowance regardless of trial order");
+        Check(RankScaleTrials(trials.Append((5, 2, 15))).First() == (5, 2, 15),
+            "Auto Layout selects 1:5 when a tighter title gap gives it the full allowance");
+        var partialTrials = new (int Scale, double Gap, double LoweredMillimetres)[]
+        {
+            (10, 5, 14.5), (5, 5, 0), (5, 3, 3), (5, 2, 3)
+        };
+        Check(RankScaleTrials(partialTrials).First() == (5, 3, 3),
+            "With no full allowance Auto Layout prefers larger drawings and breaks ties on shift and title gap");
+
+        var allowancePage = new LayoutRect(0, 0, Mm(200), Mm(100));
+        var allowanceDrawings = Roles.ToDictionary(role => role, role => new LayoutDrawing
+        {
+            Parts = new List<LayoutPart> { new LayoutPart(role, new LayoutRect(-Mm(10), -Mm(15), Mm(10), Mm(15))) }
+        });
+        var allowanceObstacles = new List<LayoutPart>
+        {
+            new LayoutPart("bottom note", new LayoutRect(Mm(30), Mm(2), Mm(60), Mm(10)))
+        };
+        string CheckAllowancePlacement(Dictionary<string, double[]> centers, double lowered) =>
+            Validate(allowanceDrawings.ToDictionary(p => p.Key,
+                p => Translate(p.Value.Parts, centers[p.Key][0], centers[p.Key][1] - Mm(lowered))),
+                allowancePage.Expand(-Mm(2)), allowanceObstacles);
+        var standardPlacement = Solve(allowanceDrawings, allowancePage, allowanceObstacles);
+        Check(standardPlacement != null && CheckAllowancePlacement(standardPlacement, DimensioningAllowanceMm) != null,
+            "Preferred drawing positions can fit while leaving less than the full dimensioning allowance");
+        var reservedPlacement = SolveWithDimensioningAllowance(allowanceDrawings, allowancePage, allowanceObstacles);
+        Check(reservedPlacement != null && CheckAllowancePlacement(reservedPlacement, 0) == null &&
+            CheckAllowancePlacement(reservedPlacement, DimensioningAllowanceMm) == null,
+            "Alternate positions clear the printable margins and fixed parts before and after the full shift");
+
+        var markerBounds = new LayoutRect(Mm(8), Mm(2.46), Mm(32), Mm(121.13));
+        double markerBottom = VerticalMarkerPrintableBottom(markerBounds, Mm(100), Mm(23.59), Mm(2));
+        Check(Math.Abs(markerBottom - Mm(21.59)) < 1e-8,
+            "Symmetric marker overhang and the cap depth give the printed tail edge");
+        Check(VerticalMarkerPrintableBottom(markerBounds, Mm(100), Mm(25), Mm(2)) == markerBounds.Y0,
+            "An asymmetric marker uses its full bounds for the bottom margin");
+        var markerPage = new LayoutRect(0, Mm(2), Mm(100), Mm(200));
+        var fullMarker = new[] { new LayoutPart("vertical marker", markerBounds) };
+        var printedMarker = new[] { new LayoutPart("vertical marker", markerBounds, markerBottom) };
+        var afterShift = new Dictionary<string, List<LayoutPart>>
+        {
+            { "plan", Translate(printedMarker, 0, -Mm(6)) }
+        };
+        Check(!Translate(fullMarker, 0, -Mm(6)).Single().Fits(markerPage) &&
+            Validate(afterShift, markerPage, new List<LayoutPart>()) == null,
+            "The printed tail clears the bottom margin after lowering the view");
+        var markerObstacle = new LayoutPart("note near the marker", new LayoutRect(Mm(9), Mm(4), Mm(11), Mm(7)));
+        Check(Validate(afterShift, markerPage, new List<LayoutPart> { markerObstacle }) == "plan vertical marker overlaps note near the marker.",
+            "The full marker bounds still protect nearby sheet annotations");
+
         var input = JsonDocument.Parse(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "sheet292.json"))).RootElement;
         var drawings = new Dictionary<string, LayoutDrawing>();
         foreach (var property in input.GetProperty("sparse").EnumerateObject())
@@ -61,7 +117,7 @@ internal static class Program
         var b = new List<LayoutPart> { new LayoutPart("inside empty area", new LayoutRect(2, 2, 3, 3)) };
         Check(!Collides(a, b, Mm(2)), "Empty space inside L-shaped marker envelopes remains usable");
         Check(Collides(a, Translate(b, -1.5, 0), Mm(2)), "Actual marker tail collisions are rejected");
-        foreach (int scale in new[] { 10, 20, 25, 50, 100 })
+        foreach (int scale in new[] { 5, 10, 20, 25, 50, 100 })
         foreach (double overhangMm in new[] { -2.0, 0.0, 3.0 })
         {
             double modelEdge = 12, cut = 10;

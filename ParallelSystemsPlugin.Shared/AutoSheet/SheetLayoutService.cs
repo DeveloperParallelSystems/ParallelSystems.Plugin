@@ -36,7 +36,8 @@ namespace ParallelSystemsPlugin.AutoSheet
     public sealed partial class SheetLayoutService
     {
         private const double DefaultLabelGap = 5.0;
-        private static readonly int[] AutomaticScales = { 20, 25, 10, 50, 100 };
+        private static readonly int[] AutomaticScales = { 20, 25, 10, 50, 100, 5 };
+        private static readonly double[] LabelGaps = { DefaultLabelGap, 3.0, 2.0 };
         private static readonly IReadOnlyDictionary<string, string> TargetNames = new Dictionary<string, string>
         {
             { "plan", "Plan Detail" }, { "front", "Elevation Front" },
@@ -46,12 +47,13 @@ namespace ParallelSystemsPlugin.AutoSheet
         private static readonly BuiltInCategory[] SectionMarkerCategories =
             { BuiltInCategory.OST_Viewers, BuiltInCategory.OST_Sections, BuiltInCategory.OST_ReferenceViewer };
         internal static IReadOnlyList<int> SupportedScales { get; } =
-            Array.AsReadOnly(AutomaticScales.OrderBy(scale => scale).ToArray());
+            Array.AsReadOnly(new[] { 10, 20, 25, 50, 100 });
 
         private readonly Document doc;
         private ViewSheet sheet;
         private Dictionary<string, Target> targets;
         private List<Marker> markers;
+        private Dictionary<Target, LayoutRect> layoutGeometry;
         private LayoutRect page;
         private List<LayoutPart> obstacles;
         private double labelGap;
@@ -90,8 +92,8 @@ namespace ParallelSystemsPlugin.AutoSheet
                     throw new InvalidOperationException("Revit could not start the layout transaction group.");
                 try
                 {
-                    RepairViewNamesAndMarkerVisibility(hiddenMarkers, preview: false);
-                    var result = RunLayout(requestedScale, preview: false);
+                    RepairViewNamesAndMarkerVisibility(hiddenMarkers, preview: false, recoverEmptyPlan: true);
+                    var result = RunLayout(requestedScale, preview);
                     if (preview)
                         RollBackGroup(group, "Layout preview");
                     else if (group.Assimilate() != TransactionStatus.Committed)
@@ -121,75 +123,120 @@ namespace ParallelSystemsPlugin.AutoSheet
                 result.Attempts.Add(error.Message);
                 return RepairAfterFailedLayout(result, preview);
             }
-            var scales = requestedScale.HasValue ? new[] { requestedScale.Value } : AutomaticScales;
-            foreach (int scale in scales)
-            foreach (double gap in new[] { DefaultLabelGap, 3.0, 2.0 })
+            if (requestedScale.HasValue)
             {
-                labelGap = gap;
-                using (var group = new TransactionGroup(doc, "AutoSheet Layout"))
+                foreach (double gap in LabelGaps)
                 {
-                    if (group.Start() != TransactionStatus.Started)
-                        throw new InvalidOperationException("Revit could not start the layout transaction group.");
-                    try
-                    {
-                        HashSet<long> recoveredPlanModels;
-                        using (var transaction = NewTransaction("Prepare section markers at drawing scale", out var preparationFailures))
-                        {
-                            foreach (var t in targets.Values)
-                            {
-                                if (t.View.Scale != scale) t.View.Scale = scale;
-                            }
-                            doc.Regenerate();
-                            foreach (var t in targets.Values)
-                            {
-                                if (t.View.Scale != scale)
-                                    throw new InvalidOperationException(t.View.Name + $" did not accept scale 1:{scale}.");
-                            }
-                            recoveredPlanModels = PrepareLayoutMarkers(scale, scale);
-                            Commit(transaction, preparationFailures);
-                        }
-                        // Finish the marker/crop transaction before measuring the
-                        // view footprints. Revit can settle projections at commit.
-                        using (var transaction = NewTransaction("Fit prepared views to sheet", out var placementFailures))
-                        {
-                            doc.Regenerate();
-                            VerifyRecoveredPlanModels(recoveredPlanModels);
-                            VerifyMarkers(scale);
-                            ReanchorTitles();
-                            PlaceViews();
-                            Commit(transaction, placementFailures);
-                        }
-                        // Revit can shift projections when a source crop transaction commits.
-                        using (var transaction = NewTransaction("Settle layout and reserve dimensioning space", out var settlingFailures))
-                        {
-                            doc.Regenerate();
-                            ReanchorTitles();
-                            PlaceViews();
-                            result.LoweredMillimetres = LowerForDimensions();
-                            Commit(transaction, settlingFailures);
-                        }
-                        ValidateCurrent();
-                        VerifyRecoveredPlanModels(recoveredPlanModels);
-                        VerifyMarkers(scale);
-                        if (preview)
-                        {
-                            RollBackGroup(group, "Layout preview");
-                        }
-                        else if (group.Assimilate() != TransactionStatus.Committed)
-                            throw new InvalidOperationException("Revit did not commit the layout group.");
-                        result.Scale = scale; result.PreparedFreshSheet = true; result.Committed = !preview;
-                        return result;
-                    }
-                    catch (Exception error)
-                    {
-                        if (error is AutoSheetRollbackException) throw;
-                        RollBackGroup(group, "Layout", error);
-                        if (error is RegenerationFailedException || error is AutoSheetCentralModelUnavailableException) throw;
-                        result.Attempts.Add($"1:{scale}, title gap {gap} mm: {error.Message}");
-                    }
+                    double? lowered = TryLayoutAtScale(requestedScale.Value, gap, preview, result.Attempts);
+                    if (lowered.HasValue) return CompleteLayout(requestedScale.Value, lowered.Value);
+                }
+                return RepairAfterFailedLayout(result, preview);
+            }
+
+            var trials = new List<(int Scale, double Gap, double LoweredMillimetres)>();
+            foreach (int scale in AutomaticScales)
+            {
+                foreach (double gap in LabelGaps)
+                {
+                    double? lowered = TryLayoutAtScale(scale, gap, preview: true, attempts: result.Attempts,
+                        seekFullAllowance: true);
+                    if (!lowered.HasValue) continue;
+                    trials.Add((scale, gap, lowered.Value));
+                    if (lowered.Value >= DimensioningAllowanceMm) break;
                 }
             }
+
+            foreach (var trial in RankScaleTrials(trials))
+            {
+                if (preview) return CompleteLayout(trial.Scale, trial.LoweredMillimetres);
+                double? lowered = TryLayoutAtScale(trial.Scale, trial.Gap, preview: false, attempts: result.Attempts,
+                    seekFullAllowance: true);
+                if (lowered.HasValue) return CompleteLayout(trial.Scale, lowered.Value);
+            }
             return RepairAfterFailedLayout(result, preview);
+
+            SheetLayoutResult CompleteLayout(int scale, double lowered)
+            {
+                result.Scale = scale;
+                result.LoweredMillimetres = lowered;
+                result.PreparedFreshSheet = true;
+                result.Committed = !preview;
+                return result;
+            }
+        }
+
+        private double? TryLayoutAtScale(int scale, double gap, bool preview, List<string> attempts,
+            bool seekFullAllowance = false)
+        {
+            labelGap = gap;
+            using (var group = new TransactionGroup(doc, "AutoSheet Layout"))
+            {
+                if (group.Start() != TransactionStatus.Started)
+                    throw new InvalidOperationException("Revit could not start the layout transaction group.");
+                try
+                {
+                    layoutGeometry = new Dictionary<Target, LayoutRect>();
+                    HashSet<long> recoveredPlanModels;
+                    using (var transaction = NewTransaction("Prepare section markers at drawing scale", out var preparationFailures))
+                    {
+                        foreach (var t in targets.Values)
+                        {
+                            if (t.View.Scale != scale) t.View.Scale = scale;
+                        }
+                        doc.Regenerate();
+                        foreach (var t in targets.Values)
+                        {
+                            if (t.View.Scale != scale)
+                                throw new InvalidOperationException(t.View.Name + $" did not accept scale 1:{scale}.");
+                        }
+                        recoveredPlanModels = PrepareLayoutMarkers(scale, scale);
+                        Commit(transaction, preparationFailures);
+                    }
+                    layoutGeometry.Clear();
+                    // Finish the marker/crop transaction before measuring the
+                    // view footprints. Revit can settle projections at commit.
+                    using (var transaction = NewTransaction("Fit prepared views to sheet", out var placementFailures))
+                    {
+                        doc.Regenerate();
+                        VerifyRecoveredPlanModels(recoveredPlanModels);
+                        VerifyMarkers(scale);
+                        ReanchorTitles();
+                        PlaceViews();
+                        Commit(transaction, placementFailures);
+                    }
+                    double lowered;
+                    // Revit can shift projections when a source crop transaction commits.
+                    using (var transaction = NewTransaction("Settle layout and reserve dimensioning space", out var settlingFailures))
+                    {
+                        doc.Regenerate();
+                        ReanchorTitles();
+                        PlaceViews();
+                        lowered = LowerForDimensions(seekFullAllowance);
+                        Commit(transaction, settlingFailures);
+                    }
+                    layoutGeometry.Clear();
+                    ValidateCurrent();
+                    VerifyRecoveredPlanModels(recoveredPlanModels);
+                    VerifyMarkers(scale);
+                    if (preview)
+                        RollBackGroup(group, "Layout preview");
+                    else if (group.Assimilate() != TransactionStatus.Committed)
+                        throw new InvalidOperationException("Revit did not commit the layout group.");
+                    return lowered;
+                }
+                catch (Exception error)
+                {
+                    if (error is AutoSheetRollbackException) throw;
+                    RollBackGroup(group, "Layout", error);
+                    if (error is RegenerationFailedException || error is AutoSheetCentralModelUnavailableException) throw;
+                    attempts.Add($"1:{scale}, title gap {gap} mm: {error.Message}");
+                    return null;
+                }
+                finally
+                {
+                    layoutGeometry = null;
+                }
+            }
         }
 
         internal void RunWithoutScaling(ViewSheet activeSheet)
@@ -219,7 +266,7 @@ namespace ParallelSystemsPlugin.AutoSheet
                 {
                     var hiddenMarkers = FindHiddenPlanMarkers();
                     if (NeedsViewNameAndMarkerRepair(hiddenMarkers))
-                        RepairViewNamesAndMarkerVisibility(hiddenMarkers, preview: false);
+                        RepairViewNamesAndMarkerVisibility(hiddenMarkers, preview: false, recoverEmptyPlan: true);
 
                     HashSet<long> recoveredPlanModels;
                     using (var transaction = NewTransaction("Prepare section markers at current scales", out var preparationFailures))
@@ -282,7 +329,7 @@ namespace ParallelSystemsPlugin.AutoSheet
         {
             try
             {
-                RepairViewNamesAndMarkerVisibility(FindHiddenPlanMarkers(), preview);
+                RepairViewNamesAndMarkerVisibility(FindHiddenPlanMarkers(), preview, recoverEmptyPlan: true);
                 result.RepairedAtCurrentScales = true;
                 result.LoweredMillimetres = 0;
                 result.Committed = !preview;
@@ -314,18 +361,20 @@ namespace ParallelSystemsPlugin.AutoSheet
             RepairViewNamesAndMarkerVisibility(FindHiddenPlanMarkers(), preview: false);
         }
 
-        private void RepairViewNamesAndMarkerVisibility(List<ElementId> hiddenMarkers, bool preview)
+        private void RepairViewNamesAndMarkerVisibility(List<ElementId> hiddenMarkers, bool preview, bool recoverEmptyPlan = false)
         {
             if (hiddenMarkers.Count == 0) markers = DiscoverMarkers();
-            var positions = targets.ToDictionary(p => p.Key, p => ModelOnSheet(p.Value));
             var labels = targets.ToDictionary(p => p.Key, p => Label(p.Value.Port));
-            var scales = targets.ToDictionary(p => p.Key, p => p.Value.View.Scale);
-            var modelIds = targets.ToDictionary(p => p.Key, p =>
+            var original = targets.ToDictionary(p => p.Key, p =>
             {
-                ModelBounds(p.Value.View, out var ids);
-                return ids;
+                var target = p.Value;
+                var bounds = recoverEmptyPlan && p.Key == "plan"
+                    ? MeasureModelOnSheet(target, out var modelIds)
+                    : Project(target, ModelBounds(target.View, out modelIds));
+                return (Bounds: bounds, ModelIds: modelIds, Scale: target.View.Scale);
             });
             var annotationIds = targets.ToDictionary(p => p.Key, p => AnnotationIds(p.Value.View));
+            var plan = targets["plan"].View;
             using (var group = new TransactionGroup(doc, "Fix View Names and Marker Visibility"))
             {
                 if (group.Start() != TransactionStatus.Started)
@@ -334,7 +383,6 @@ namespace ParallelSystemsPlugin.AutoSheet
                 {
                     if (hiddenMarkers.Count > 0)
                     {
-                        var plan = targets["plan"].View;
                         using (var transaction = NewTransaction("Show elevation section markers in Plan Detail", out var visibilityFailures))
                         {
                             plan.UnhideElements(hiddenMarkers);
@@ -343,10 +391,22 @@ namespace ParallelSystemsPlugin.AutoSheet
                         markers = DiscoverMarkers();
                         annotationIds["plan"].UnionWith(AnnotationIds(plan));
                     }
+                    HashSet<long> expectedPlanModels;
                     using (var transaction = NewTransaction("Fix section markers", out var markerFailures))
                     {
-                        MoveHiddenPlanCut(scales["left"]);
-                        PrepareMarkers(scales["plan"]);
+                        if (original["plan"].Bounds == null)
+                        {
+                            if (PositionPlanCut(original["left"].Scale, recoverClippedPlan: true) == null)
+                                throw new InvalidOperationException(plan.Name + " has no measurable drawing content after section cut recovery.");
+                        }
+                        else
+                        {
+                            MoveHiddenPlanCut(original["left"].Scale);
+                        }
+                        // Correcting the cut can reveal model elements and annotations in Plan Detail.
+                        ModelBounds(plan, out expectedPlanModels);
+                        annotationIds["plan"].UnionWith(AnnotationIds(plan));
+                        PrepareMarkers(original["plan"].Scale);
                         Commit(transaction, markerFailures);
                     }
                     using (var transaction = NewTransaction("Fix sheet labels and preserve drawing positions", out var labelFailures))
@@ -367,8 +427,10 @@ namespace ParallelSystemsPlugin.AutoSheet
                         ExtendVerticalTailBelowPlanTitle();
                         foreach (var pair in targets)
                         {
-                            var target = pair.Value;
-                            RestoreDrawingPosition(target, positions[pair.Key], ModelOnSheet(target));
+                            var before = original[pair.Key];
+                            if (before.Bounds != null)
+                                RestoreDrawingPosition(pair.Value, before.Bounds,
+                                    MeasureModelOnSheet(pair.Value, out _, before.ModelIds));
                         }
                         doc.Regenerate();
                         // Preserve the other titles' sheet anchors, including any crop-induced shift.
@@ -383,12 +445,14 @@ namespace ParallelSystemsPlugin.AutoSheet
                         ReanchorTitles(true);
                         Commit(transaction, labelFailures);
                     }
-                    VerifyMarkers(scales["plan"]);
+                    VerifyMarkers(original["plan"].Scale);
                     VerifyPlanTitleTail();
                     foreach (var pair in targets)
                     {
-                        EnsureContent(pair.Value.View, modelIds[pair.Key], annotationIds[pair.Key]);
-                        VerifyDrawingPosition(pair.Value, positions[pair.Key], ModelOnSheet(pair.Value), scales[pair.Key]);
+                        var before = original[pair.Key];
+                        EnsureContent(pair.Value.View, pair.Key == "plan" ? expectedPlanModels : before.ModelIds, annotationIds[pair.Key]);
+                        VerifyDrawingPosition(pair.Value, before.Bounds,
+                            MeasureModelOnSheet(pair.Value, out _, before.ModelIds), before.Scale);
                         if (pair.Key != "plan" && labels[pair.Key] != null)
                         {
                             var title = Label(pair.Value.Port);
@@ -651,7 +715,107 @@ namespace ParallelSystemsPlugin.AutoSheet
                 points.Add(modelToSheet.OfPoint(view.Origin + view.RightDirection * x + view.UpDirection * y));
             return new LayoutRect(points.Min(p => p.X), points.Min(p => p.Y), points.Max(p => p.X), points.Max(p => p.Y));
         }
-        private LayoutRect ModelOnSheet(Target target) => Project(target, ModelBounds(target.View, out _));
+        private LayoutRect ModelOnSheet(Target target)
+        {
+            if (layoutGeometry == null) return Project(target, ModelBounds(target.View, out _));
+            if (!layoutGeometry.TryGetValue(target, out var bounds))
+            {
+                bounds = MeasureVisibleLayoutGeometry(target.View);
+                layoutGeometry.Add(target, bounds);
+            }
+            return Project(target, bounds);
+        }
+
+        private LayoutRect MeasureVisibleLayoutGeometry(View view)
+        {
+            var parts = new List<LayoutRect>();
+            using (var options = new Options { View = view, IncludeNonVisibleObjects = false })
+            {
+                foreach (var element in Visible(view))
+                {
+                    var category = element.Category;
+                    if (category?.CategoryType != CategoryType.Model || element is AssemblyInstance
+                        || element.IsHidden(view) || view.GetCategoryHidden(category.Id)) continue;
+
+                    var measured = VisibleElementGeometry(element, view, options);
+                    if (measured != null)
+                    {
+                        parts.Add(measured);
+                        continue;
+                    }
+
+                    var fallback = Bounds(element.get_BoundingBox(view), view);
+                    if (fallback != null && fallback.Width > 0 && fallback.Height > 0)
+                        parts.Add(fallback);
+                }
+            }
+            return LayoutRect.Union(parts);
+        }
+
+        private static LayoutRect VisibleElementGeometry(Element element, View view, Options options)
+        {
+            var origin = view.Origin;
+            var right = view.RightDirection;
+            var up = view.UpDirection;
+            double x0 = double.PositiveInfinity, x1 = double.NegativeInfinity;
+            double y0 = double.PositiveInfinity, y1 = double.NegativeInfinity;
+
+            void Include(IEnumerable<XYZ> points, Transform transform)
+            {
+                foreach (var point in points)
+                {
+                    var local = transform.OfPoint(point) - origin;
+                    double x = local.DotProduct(right), y = local.DotProduct(up);
+                    x0 = Math.Min(x0, x); x1 = Math.Max(x1, x);
+                    y0 = Math.Min(y0, y); y1 = Math.Max(y1, y);
+                }
+            }
+
+            void Read(GeometryElement geometry, Transform transform)
+            {
+                if (geometry == null) return;
+                foreach (var item in geometry)
+                {
+                    switch (item)
+                    {
+                        case GeometryInstance instance:
+                            Read(instance.GetSymbolGeometry(), transform.Multiply(instance.Transform));
+                            break;
+                        case Solid solid:
+                            foreach (Edge edge in solid.Edges)
+                                Include(edge.Tessellate(), transform);
+                            // Curved faces can extend past all their edge vertices.
+                            foreach (Face face in solid.Faces)
+                                if (!(face is PlanarFace))
+                                    Include(face.Triangulate().Vertices, transform);
+                            break;
+                        case Mesh mesh:
+                            Include(mesh.Vertices, transform);
+                            break;
+                        case Curve curve when curve.IsBound:
+                            Include(curve.Tessellate(), transform);
+                            break;
+                        case PolyLine line:
+                            Include(line.GetCoordinates(), transform);
+                            break;
+                    }
+                }
+            }
+
+            try
+            {
+                Read(element.get_Geometry(options), Transform.Identity);
+            }
+            catch (Autodesk.Revit.Exceptions.InvalidOperationException)
+            {
+                return null;
+            }
+            catch (Autodesk.Revit.Exceptions.ArgumentException)
+            {
+                return null;
+            }
+            return x0 <= x1 ? new LayoutRect(x0, y0, x1, y1) : null;
+        }
 
         private LayoutRect MeasureModelOnSheet(Target target, out HashSet<long> ids, HashSet<long> originalIds = null)
         {
@@ -667,12 +831,17 @@ namespace ParallelSystemsPlugin.AutoSheet
             if (checkFitLimits && !new LayoutRect(model.X, model.Y, model.X, model.Y).Fits(PortBounds(target.Port).Expand(Mm(6))))
                 throw new InvalidOperationException(target.View.Name + " model center projects outside its viewport.");
             var parts = new List<LayoutPart> { new LayoutPart("model", model) };
+            var verticalMarker = includeTitle && target == targets["plan"] ? markers?.SingleOrDefault(m => m.Vertical) : null;
             foreach (var e in Visible(target.View))
             {
-                if (e.Category == null || e.Category.CategoryType == CategoryType.Model || e.IsHidden(target.View)) continue;
+                if (e.Category == null || e.Category.CategoryType == CategoryType.Model || e.IsHidden(target.View)
+                    || (layoutGeometry != null && e is AssemblyInstance)) continue;
                 var b = Bounds(e.get_BoundingBox(target.View), target.View);
                 if (b == null || b.Width <= 0 || b.Height <= 0) continue;
-                parts.Add(new LayoutPart("annotation " + Id(e.Id), Project(target, b)));
+                var projected = Project(target, b);
+                double? printableBottom = verticalMarker != null && verticalMarker.Element.Id == e.Id
+                    ? PlanMarkerPrintableBottom(verticalMarker, projected) : null;
+                parts.Add(new LayoutPart("annotation " + Id(e.Id), projected, printableBottom));
                 if (checkFitLimits && parts.Count > 80)
                     throw new InvalidOperationException(target.View.Name + " exceeds the 80 printed-part layout limit.");
             }
@@ -833,13 +1002,20 @@ namespace ParallelSystemsPlugin.AutoSheet
             var drawings = Drawings();
             var centers = Solve(drawings, page, obstacles);
             if (centers == null) throw new InvalidOperationException("No collision-free layout found at this scale.");
+            MoveViews(drawings, centers);
+            ValidateCurrent();
+        }
+
+        private void MoveViews(Dictionary<string, LayoutDrawing> drawings, Dictionary<string, double[]> centers)
+        {
             foreach (var p in targets)
             {
                 var before = p.Value.Port.GetBoxCenter();
                 var goal = centers[p.Key]; var actual = drawings[p.Key];
                 p.Value.Port.SetBoxCenter(before + new XYZ(goal[0] - actual.X, goal[1] - actual.Y, 0));
             }
-            doc.Regenerate(); ReanchorTitles(); ValidateCurrent();
+            doc.Regenerate();
+            ReanchorTitles();
         }
         private void ValidateCurrent()
         {
@@ -872,13 +1048,46 @@ namespace ParallelSystemsPlugin.AutoSheet
             if (frontTitle != null && Label(leftPort) != null && Math.Abs(LabelLineY(frontPort) - LabelLineY(leftPort)) > Mm(.1))
                 throw new InvalidOperationException("Elevation Front and Elevation Left title lines are no longer aligned.");
         }
-        private double LowerForDimensions()
+        private bool FitsAfterLowering(Dictionary<string, LayoutDrawing> drawings, double mm)
+        {
+            var moved = drawings.ToDictionary(p => p.Key, p => Translate(p.Value.Parts, 0, -Mm(mm)));
+            return Validate(moved, page.Expand(-Mm(2)), obstacles) == null;
+        }
+
+        private bool TryRepositionForDimensioning(Dictionary<string, LayoutDrawing> drawings)
+        {
+            var centers = SolveWithDimensioningAllowance(drawings, page, obstacles);
+            if (centers == null) return false;
+
+            using (var placement = new SubTransaction(doc))
+            {
+                if (placement.Start() != TransactionStatus.Started)
+                    throw new InvalidOperationException("Revit could not start the alternate placement.");
+                MoveViews(drawings, centers);
+                var repositioned = Drawings();
+                if (FitsAfterLowering(repositioned, 0) && FitsAfterLowering(repositioned, DimensioningAllowanceMm))
+                {
+                    if (placement.Commit() != TransactionStatus.Committed)
+                        throw new InvalidOperationException("Revit could not commit the alternate placement.");
+                    return true;
+                }
+
+                if (placement.RollBack() != TransactionStatus.RolledBack)
+                    throw new InvalidOperationException("Revit could not restore the initial placement.");
+                return false;
+            }
+        }
+
+        private double LowerForDimensions(bool seekFullAllowance)
         {
             var drawings = Drawings();
-            for (double mm = 15; mm >= 0; mm -= .5)
+            if (seekFullAllowance && !FitsAfterLowering(drawings, DimensioningAllowanceMm)
+                && TryRepositionForDimensioning(drawings))
+                drawings = Drawings();
+
+            for (double mm = DimensioningAllowanceMm; mm >= 0; mm -= .5)
             {
-                var moved = drawings.ToDictionary(p => p.Key, p => Translate(p.Value.Parts, 0, -Mm(mm)));
-                if (Validate(moved, page.Expand(-Mm(2)), obstacles) != null) continue;
+                if (!FitsAfterLowering(drawings, mm)) continue;
                 foreach (var t in targets.Values) t.Port.SetBoxCenter(t.Port.GetBoxCenter() - new XYZ(0, Mm(mm), 0));
                 doc.Regenerate(); ValidateCurrent(); return mm;
             }

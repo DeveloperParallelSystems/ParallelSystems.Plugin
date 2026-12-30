@@ -5,6 +5,11 @@ commits their crop changes before measuring footprints or placing viewports.
 The outer transaction group still makes the whole operation one Undo action;
 failed fit attempts and previews roll back marker edits as well as placements.
 
+Scaled Layout measures the model from solids, meshes and curves visible in each
+drawing view at the trial scale. It falls back to the element bounds when Revit
+cannot provide measurable geometry. The assembly footprint comes from the
+geometry of its individual members.
+
 AutoSheet determines Front orientation from the source crop relative to the
 section origin, projected onto the Plan Detail horizontal axis. The assembly
 sheet convention places the original crop to the right of the origin and the
@@ -32,6 +37,11 @@ previous crop. Optional crop shortening rolls back if source content changes.
 Detached, manually adjusted 2D marker grips may not follow source crop changes;
 actual marker bounds remain part of fitting and visual review is still required.
 
+For the printable bottom edge, the vertical Plan Detail marker uses the head
+end's measured overhang to calculate the tail anchor, then includes the visible
+tail cap. The correction applies when the two ends have symmetric overhangs
+and the cap can be measured. Collision checks use the full marker bounds.
+
 Plan Detail normally reserves at least 0.9 paper mm between the original markers and the
 model, visible tags (including leaders), and dimensions. Placement normally
 targets 0.93 paper mm to allow 0.03 mm for numerical settling. For tags safely
@@ -54,7 +64,7 @@ The hidden Plan Detail/X marker in Elevation Left is prepared on every attempt,
 before Plan Detail markers and viewport fitting. Its existing target remains
 30 paper mm above the assembly, with hidden/category visibility preserved. The
 origin fallback accepts previously corrected heights across the automatic
-scales (1:10, 1:20, 1:25, 1:50, and 1:100). Verify it using Reveal Hidden
+scales (1:5, 1:10, 1:20, 1:25, 1:50, and 1:100). Verify it using Reveal Hidden
 Elements after the first run, a repeat run, and a scale change from 1:100.
 The marker should remain hidden in the normal view.
 
@@ -82,14 +92,15 @@ Use a disposable copy of the restored original sheet
    correction history, crop sizes, scales and viewport locations all roll back.
 7. Test oversized source crops with model and annotation content near the ends;
    shortening must preserve that content and subsequent runs must remain stable.
-8. On a disposable sheet that fits at 1:20, open the dropdown arrow below
-   **Layout (Auto)** and choose **Layout (1:100)**. Confirm all four views use
-   that scale with no scale dialog. Then click the main **Layout (Auto)** button
-   and confirm it selects 1:20. Change the sheet number and confirm Auto still selects 1:20.
-   The hidden X marker should stay hidden and end up 30 paper mm above the assembly.
+8. On a disposable sheet, choose **Layout (1:100)** from the dropdown under
+   **Layout (Auto)** and confirm all four views use that scale. Run **Layout
+   (Auto)** on a sheet where 1:20 and 1:10 fit with the full 15 mm dimensioning
+   allowance and 1:5 fits with less. Confirm Auto selects 1:10 and one Undo
+   restores the original layout. The hidden X marker should stay hidden and
+   end up 30 paper mm above the assembly.
 
-The console AutoSheet tests exercise packing and collision detection; they do
-not validate Revit marker graphics or Extensible Storage transaction behavior.
+The console AutoSheet tests exercise scale ranking, packing and collision
+detection. Verify marker graphics and Extensible Storage transactions in Revit.
 
 ## Fix View Names and Marker Visibility
 
@@ -103,8 +114,10 @@ It reveals individually hidden Elevation Left and Elevation Front markers in
 Plan Detail when the corresponding visible marker is missing. It reuses marker
 preparation at the existing Plan Detail scale and hidden X preparation at the
 existing Elevation Left scale. It preserves other visibility settings, all four
-scales, visible content IDs, drawing bounds on the sheet, other title anchors
-and title line lengths. Crop-induced projection shifts are
+scales, the sheet positions of previously visible geometry, other title anchors
+and title line lengths. Correcting the Plan Detail cut can reveal additional
+model elements and annotations. The repair checks the resulting visible content
+through the remaining marker and title adjustments. Crop-induced projection shifts are
 compensated before anchoring only the Plan Detail label. Each successful sheet
 is one Undo action; a failed sheet rolls back while the batch continues.
 
