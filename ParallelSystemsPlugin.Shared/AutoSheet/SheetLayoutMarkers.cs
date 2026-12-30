@@ -39,8 +39,7 @@ namespace ParallelSystemsPlugin.AutoSheet
         }
         private void EnsureContent(View source, HashSet<long> models, HashSet<long> annotations)
         {
-            ModelBounds(source, out var after);
-            var afterAnnotations = AnnotationIds(source);
+            var (after, afterAnnotations) = ReadVisibleContent(source);
             if (!models.SetEquals(after) || !annotations.SetEquals(afterAnnotations))
                 throw new InvalidOperationException(source.Name + " visible content changed. "
                     + $"Model IDs removed: [{string.Join(", ", models.Except(after))}]; added: [{string.Join(", ", after.Except(models))}]. "
@@ -103,8 +102,7 @@ namespace ParallelSystemsPlugin.AutoSheet
 
             if (mirrored == false)
             {
-                ModelBounds(front.Source, out var frontModels);
-                var frontAnnotations = AnnotationIds(front.Source);
+                var (frontModels, frontAnnotations) = ReadVisibleContent(front.Source);
                 var detailAnchors = Visible(front.Source).OfType<DetailCurve>()
                     .Where(curve => curve.OwnerViewId == front.Source.Id && !curve.IsHidden(front.Source))
                     .Select(curve => (Curve: curve, Anchor: DetailCurveAnchor(curve))).ToList();
@@ -401,7 +399,7 @@ namespace ParallelSystemsPlugin.AutoSheet
             return PlanMarkerRightHeadGoal(geometry.X1, dimensionRight, allowance);
         }
 
-        private void AlignPlanMarker(Marker marker, int scale)
+        private bool AlignPlanMarker(Marker marker, int scale)
         {
             var plan = targets["plan"].View;
             double clearance = Mm((PlanMarkerGapMm + PlanMarkerToleranceMm) * scale);
@@ -455,7 +453,9 @@ namespace ParallelSystemsPlugin.AutoSheet
                     if (Math.Abs((actualNear - nearPlanePoint).DotProduct(direction)) > 1e-7)
                         throw new InvalidOperationException(source.Name + " near clipping plane could not be preserved while moving its marker.");
                 }
+                return true;
             }
+            return false;
         }
         private void PrepareMarkers(int scale)
         {
@@ -464,17 +464,14 @@ namespace ParallelSystemsPlugin.AutoSheet
             OrientFrontMarker(markers.Single(m => !m.Vertical), plan);
             foreach (var m in markers)
             {
-                ModelBounds(m.Source, out var ids);
-                var annotations = AnnotationIds(m.Source);
-                AlignPlanMarker(m, scale);
-                EnsureContent(m.Source, ids, annotations);
+                var (ids, annotations) = ReadVisibleContent(m.Source);
+                if (AlignPlanMarker(m, scale)) EnsureContent(m.Source, ids, annotations);
                 // Recompute at the trial scale even on an already arranged sheet.
                 // Otherwise old crop widths/tail extensions inflate the fit bounds.
-                TryTrimCrop(m.Source, scale, ids, annotations);
+                bool attemptedTrim = TryTrimCrop(m.Source, scale, ids, annotations);
                 // Cropping can change the measured symbol bounds. Settle the gap
                 // before computing the crossing-tail extents and sheet footprint.
-                AlignPlanMarker(m, scale);
-                EnsureContent(m.Source, ids, annotations);
+                if (AlignPlanMarker(m, scale) || attemptedTrim) EnsureContent(m.Source, ids, annotations);
             }
             var vertical = markers.Single(m => m.Vertical);
             var horizontal = markers.Single(m => !m.Vertical);
@@ -520,8 +517,7 @@ namespace ParallelSystemsPlugin.AutoSheet
             if (before.head - before.tail + outwardShift <= doc.Application.ShortCurveTolerance)
                 throw new InvalidOperationException(marker.Source.Name + " marker line would be too short.");
             var beforeBounds = head ? PlanMarkerBounds(marker) : null;
-            ModelBounds(marker.Source, out var ids);
-            var annotations = AnnotationIds(marker.Source);
+            var (ids, annotations) = ReadVisibleContent(marker.Source);
             var box = marker.Source.CropBox;
             bool moveMinimum = head ? !before.minimumSide : before.minimumSide;
             if (moveMinimum) box.Min = new XYZ(box.Min.X - outwardShift, box.Min.Y, box.Min.Z);
@@ -620,7 +616,7 @@ namespace ParallelSystemsPlugin.AutoSheet
             }
         }
 
-        private void TryTrimCrop(View source, int scale, HashSet<long> models, HashSet<long> annotations)
+        private bool TryTrimCrop(View source, int scale, HashSet<long> models, HashSet<long> annotations)
         {
             var box = source.CropBox;
             var inverse = box.Transform.Inverse;
@@ -647,7 +643,7 @@ namespace ParallelSystemsPlugin.AutoSheet
                 hi = Math.Min(box.Max.X, center + minimum / 2);
                 lo = Math.Max(box.Min.X, hi - minimum); hi = Math.Min(box.Max.X, lo + minimum);
             }
-            if (hi - lo >= width - Mm(.5 * scale)) return;
+            if (hi - lo >= width - Mm(.5 * scale)) return false;
             using (var sub = new SubTransaction(doc))
             {
                 sub.Start();
@@ -666,6 +662,7 @@ namespace ParallelSystemsPlugin.AutoSheet
                 }
             }
             doc.Regenerate();
+            return true;
         }
 
         private void MoveHiddenPlanCut(int scale) => PositionPlanCut(scale, false);
@@ -744,8 +741,9 @@ namespace ParallelSystemsPlugin.AutoSheet
                 AutomaticScales.Any(candidateScale => IsAtTargetHeight(y, candidateScale));
             if (Math.Abs(delta) > Mm(180 * scale) && !atPreviousLayoutHeight)
                 throw new InvalidOperationException("Hidden X marker move exceeds 180 paper mm.");
-            ModelBounds(plan, out var modelIds); var annotationIds = AnnotationIds(plan);
-            if (Math.Abs(delta) > tolerance)
+            var (modelIds, annotationIds) = ReadVisibleContent(plan);
+            bool moved = Math.Abs(delta) > tolerance;
+            if (moved)
             {
                 ElementTransformUtils.MoveElement(doc, marker.Id, left.UpDirection.Normalize() * delta); doc.Regenerate();
             }
@@ -753,9 +751,12 @@ namespace ParallelSystemsPlugin.AutoSheet
                 : (Bounds(marker.get_BoundingBox(left), left) ?? throw new InvalidOperationException("Lost hidden marker bounds.")).Y;
             if (Math.Abs(after - target) > tolerance || marker.IsHidden(left) != wasHidden || left.GetCategoryHidden(marker.Category.Id) != categoryHidden)
                 throw new InvalidOperationException("Hidden X marker position or visibility could not be preserved.");
-            ModelBounds(plan, out var nowIds);
-            if (!modelIds.IsSubsetOf(nowIds) || !annotationIds.IsSubsetOf(AnnotationIds(plan)))
-                throw new InvalidOperationException("Moving the hidden X cut removed visible Plan Detail content.");
+            if (moved)
+            {
+                var (nowIds, nowAnnotations) = ReadVisibleContent(plan);
+                if (!modelIds.IsSubsetOf(nowIds) || !annotationIds.IsSubsetOf(nowAnnotations))
+                    throw new InvalidOperationException("Moving the hidden X cut removed visible Plan Detail content.");
+            }
             return recoverClippedPlan && TryRecoverPlanCut(plan, scale, points, members, out recoveredModels)
                 ? recoveredModels : null;
         }
@@ -801,8 +802,8 @@ namespace ParallelSystemsPlugin.AutoSheet
             }
             if (marker.Pinned) throw new InvalidOperationException("The Plan Detail section marker is pinned.");
 
-            MeasureModelBounds(plan, out var previousModels);
-            var previousAnnotations = AnnotationIds(plan);
+            var previousAnnotations = new HashSet<long>();
+            MeasureModelBounds(plan, out var previousModels, annotationIds: previousAnnotations);
             double delta = target - near;
             if (Math.Abs(delta) > tolerance)
             {
@@ -824,9 +825,10 @@ namespace ParallelSystemsPlugin.AutoSheet
                 (hasFarClip && CropPlaneHeight(crop, axis, crop.Min.Z) > bottom + tolerance))
                 throw new InvalidOperationException("Moving the Plan Detail marker did not put the assembly within the section depth.");
 
-            ModelBounds(plan, out recoveredModels);
+            var (modelIds, annotationIds) = ReadVisibleContent(plan);
+            recoveredModels = modelIds;
             if (!recoveredModels.Overlaps(members) || !previousModels.IsSubsetOf(recoveredModels) ||
-                !previousAnnotations.IsSubsetOf(AnnotationIds(plan)))
+                !previousAnnotations.IsSubsetOf(annotationIds))
                 throw new InvalidOperationException("Moving the Plan Detail marker did not restore assembly geometry while preserving visible content.");
             return true;
         }

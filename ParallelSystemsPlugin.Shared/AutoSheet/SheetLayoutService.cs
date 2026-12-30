@@ -36,7 +36,7 @@ namespace ParallelSystemsPlugin.AutoSheet
     public sealed partial class SheetLayoutService
     {
         private const double DefaultLabelGap = 5.0;
-        private static readonly int[] AutomaticScales = { 20, 25, 10, 50, 100, 5 };
+        private static readonly int[] AutomaticScales = { 5, 10, 20, 25, 50, 100 };
         private static readonly double[] LabelGaps = { DefaultLabelGap, 3.0, 2.0 };
         private static readonly IReadOnlyDictionary<string, string> TargetNames = new Dictionary<string, string>
         {
@@ -125,33 +125,27 @@ namespace ParallelSystemsPlugin.AutoSheet
             }
             if (requestedScale.HasValue)
             {
-                foreach (double gap in LabelGaps)
-                {
-                    double? lowered = TryLayoutAtScale(requestedScale.Value, gap, preview, result.Attempts);
-                    if (lowered.HasValue) return CompleteLayout(requestedScale.Value, lowered.Value);
-                }
-                return RepairAfterFailedLayout(result, preview);
+                double? lowered = TryLayoutAtScale(requestedScale.Value, LabelGaps, preview, result.Attempts);
+                return lowered.HasValue ? CompleteLayout(requestedScale.Value, lowered.Value) : RepairAfterFailedLayout(result, preview);
             }
 
-            var trials = new List<(int Scale, double Gap, double LoweredMillimetres)>();
+            var partialTrials = new List<(int Scale, double Gap, double LoweredMillimetres)>();
+            // Scales run from largest drawing to smallest, with wider title gaps first.
+            // A validated full allowance wins immediately in that order.
             foreach (int scale in AutomaticScales)
             {
-                foreach (double gap in LabelGaps)
-                {
-                    double? lowered = TryLayoutAtScale(scale, gap, preview: true, attempts: result.Attempts,
-                        seekFullAllowance: true);
-                    if (!lowered.HasValue) continue;
-                    trials.Add((scale, gap, lowered.Value));
-                    if (lowered.Value >= DimensioningAllowanceMm) break;
-                }
+                double? lowered = TryLayoutAtScale(scale, LabelGaps, preview, result.Attempts,
+                    seekFullAllowance: true, partialTrials: partialTrials);
+                if (lowered.HasValue) return CompleteLayout(scale, lowered.Value);
             }
 
-            foreach (var trial in RankScaleTrials(trials))
+            foreach (var scaleTrials in RankScaleTrials(partialTrials).GroupBy(trial => trial.Scale))
             {
-                if (preview) return CompleteLayout(trial.Scale, trial.LoweredMillimetres);
-                double? lowered = TryLayoutAtScale(trial.Scale, trial.Gap, preview: false, attempts: result.Attempts,
-                    seekFullAllowance: true);
-                if (lowered.HasValue) return CompleteLayout(trial.Scale, lowered.Value);
+                int scale = scaleTrials.Key;
+                if (preview) return CompleteLayout(scale, scaleTrials.First().LoweredMillimetres);
+                double? lowered = TryLayoutAtScale(scale, scaleTrials.Select(trial => trial.Gap), preview: false,
+                    attempts: result.Attempts, seekFullAllowance: true);
+                if (lowered.HasValue) return CompleteLayout(scale, lowered.Value);
             }
             return RepairAfterFailedLayout(result, preview);
 
@@ -165,10 +159,9 @@ namespace ParallelSystemsPlugin.AutoSheet
             }
         }
 
-        private double? TryLayoutAtScale(int scale, double gap, bool preview, List<string> attempts,
-            bool seekFullAllowance = false)
+        private double? TryLayoutAtScale(int scale, IEnumerable<double> gaps, bool preview, List<string> attempts,
+            bool seekFullAllowance = false, List<(int Scale, double Gap, double LoweredMillimetres)> partialTrials = null)
         {
-            labelGap = gap;
             using (var group = new TransactionGroup(doc, "AutoSheet Layout"))
             {
                 if (group.Start() != TransactionStatus.Started)
@@ -192,9 +185,47 @@ namespace ParallelSystemsPlugin.AutoSheet
                         recoveredPlanModels = PrepareLayoutMarkers(scale, scale);
                         Commit(transaction, preparationFailures);
                     }
-                    layoutGeometry.Clear();
-                    // Finish the marker/crop transaction before measuring the
-                    // view footprints. Revit can settle projections at commit.
+                    // The preparation commit settles the projections once for all gaps at this scale.
+                    foreach (double gap in gaps)
+                    {
+                        double? lowered = TryFitAtTitleGap(scale, gap, recoveredPlanModels, attempts,
+                            seekFullAllowance, partialTrials);
+                        if (!lowered.HasValue) continue;
+                        if (preview)
+                            RollBackGroup(group, "Layout preview");
+                        else if (group.Assimilate() != TransactionStatus.Committed)
+                            throw new InvalidOperationException("Revit did not commit the layout group.");
+                        return lowered;
+                    }
+                    RollBackGroup(group, "Layout");
+                    return null;
+                }
+                catch (Exception error)
+                {
+                    if (error is AutoSheetRollbackException) throw;
+                    RollBackGroup(group, "Layout", error);
+                    if (error is RegenerationFailedException || error is AutoSheetCentralModelUnavailableException) throw;
+                    attempts.Add($"1:{scale}: {error.Message}");
+                    return null;
+                }
+                finally
+                {
+                    layoutGeometry = null;
+                }
+            }
+        }
+
+        private double? TryFitAtTitleGap(int scale, double gap, HashSet<long> recoveredPlanModels, List<string> attempts,
+            bool seekFullAllowance, List<(int Scale, double Gap, double LoweredMillimetres)> partialTrials)
+        {
+            labelGap = gap;
+            layoutGeometry.Clear();
+            using (var group = new TransactionGroup(doc, "Fit prepared views at title gap"))
+            {
+                if (group.Start() != TransactionStatus.Started)
+                    throw new InvalidOperationException("Revit could not start the title gap transaction group.");
+                try
+                {
                     using (var transaction = NewTransaction("Fit prepared views to sheet", out var placementFailures))
                     {
                         doc.Regenerate();
@@ -205,7 +236,6 @@ namespace ParallelSystemsPlugin.AutoSheet
                         Commit(transaction, placementFailures);
                     }
                     double lowered;
-                    // Revit can shift projections when a source crop transaction commits.
                     using (var transaction = NewTransaction("Settle layout and reserve dimensioning space", out var settlingFailures))
                     {
                         doc.Regenerate();
@@ -218,23 +248,24 @@ namespace ParallelSystemsPlugin.AutoSheet
                     ValidateCurrent();
                     VerifyRecoveredPlanModels(recoveredPlanModels);
                     VerifyMarkers(scale);
-                    if (preview)
-                        RollBackGroup(group, "Layout preview");
-                    else if (group.Assimilate() != TransactionStatus.Committed)
-                        throw new InvalidOperationException("Revit did not commit the layout group.");
+
+                    if (partialTrials != null && lowered < DimensioningAllowanceMm)
+                    {
+                        RollBackGroup(group, "Title gap trial");
+                        partialTrials.Add((scale, gap, lowered));
+                        return null;
+                    }
+                    if (group.Commit() != TransactionStatus.Committed)
+                        throw new InvalidOperationException("Revit did not commit the title gap trial.");
                     return lowered;
                 }
                 catch (Exception error)
                 {
                     if (error is AutoSheetRollbackException) throw;
-                    RollBackGroup(group, "Layout", error);
+                    RollBackGroup(group, "Title gap trial", error);
                     if (error is RegenerationFailedException || error is AutoSheetCentralModelUnavailableException) throw;
                     attempts.Add($"1:{scale}, title gap {gap} mm: {error.Message}");
                     return null;
-                }
-                finally
-                {
-                    layoutGeometry = null;
                 }
             }
         }
@@ -656,21 +687,29 @@ namespace ParallelSystemsPlugin.AutoSheet
             return new LayoutRect(local.Min(p => p.DotProduct(view.RightDirection)), local.Min(p => p.DotProduct(view.UpDirection)),
                 local.Max(p => p.DotProduct(view.RightDirection)), local.Max(p => p.DotProduct(view.UpDirection)));
         }
-        private LayoutRect ModelBounds(View view, out HashSet<long> ids)
+        private LayoutRect ModelBounds(View view, out HashSet<long> ids, HashSet<long> annotationIds = null)
         {
-            var bound = LayoutRect.Union(MeasureModelBounds(view, out ids));
+            var bound = LayoutRect.Union(MeasureModelBounds(view, out ids, annotationIds: annotationIds));
             var crop = view.CropBoxActive ? view.CropBox : null;
             if (crop != null && (bound.Width > Math.Max(5, Math.Abs(crop.Max.X - crop.Min.X) * 1.6)
                 || bound.Height > Math.Max(5, Math.Abs(crop.Max.Y - crop.Min.Y) * 1.6)))
                 throw new InvalidOperationException(view.Name + " model bounds exceed the assembly crop neighborhood.");
             return bound;
         }
-        private List<LayoutRect> MeasureModelBounds(View view, out HashSet<long> ids, HashSet<long> originalIds = null)
+        private List<LayoutRect> MeasureModelBounds(View view, out HashSet<long> ids, HashSet<long> originalIds = null,
+            HashSet<long> annotationIds = null)
         {
             ids = new HashSet<long>();
             var boxes = new List<LayoutRect>();
-            foreach (var e in Visible(view).Where(e => e.Category?.CategoryType == CategoryType.Model))
+            foreach (var e in Visible(view))
             {
+                var category = e.Category?.CategoryType;
+                if (category != CategoryType.Model)
+                {
+                    if (annotationIds != null && category == CategoryType.Annotation && !e.IsHidden(view))
+                        annotationIds.Add(Id(e.Id));
+                    continue;
+                }
                 long id = Id(e.Id);
                 if (originalIds != null && !originalIds.Contains(id)) continue;
                 var b = Bounds(e.get_BoundingBox(view), view);
@@ -679,6 +718,14 @@ namespace ParallelSystemsPlugin.AutoSheet
             }
             return boxes;
         }
+
+        private (HashSet<long> Models, HashSet<long> Annotations) ReadVisibleContent(View view)
+        {
+            var annotations = new HashSet<long>();
+            ModelBounds(view, out var models, annotations);
+            return (models, annotations);
+        }
+
         private HashSet<long> AnnotationIds(View view) => new HashSet<long>(Visible(view)
             .Where(e => e.Category?.CategoryType == CategoryType.Annotation && !e.IsHidden(view)).Select(e => Id(e.Id)));
         private static LayoutRect OutlineRect(Outline outline)
